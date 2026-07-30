@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  caddy_gateway:
+    image: caddy:2.8-alpine
+    container_name: easy_caddy_gateway
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # Required for HTTP/3 QUIC
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - easy_network
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  easy_network:
+    external: true

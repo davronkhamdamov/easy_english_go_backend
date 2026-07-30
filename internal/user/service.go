@@ -1,0 +1,323 @@
+package user
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/mail"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// JWTClaims defines standard and custom JWT claims structure.
+type JWTClaims struct {
+	UserID    string `json:"sub"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	IssuedAt  int64  `json:"iat"`
+	ExpiresAt int64  `json:"exp"`
+}
+
+// Config holds service configurations such as JWT secret and token expiration durations.
+type ServiceConfig struct {
+	JWTSecret            []byte
+	AccessTokenDuration  time.Duration
+	RefreshTokenDuration time.Duration
+}
+
+// DefaultServiceConfig returns sane production defaults.
+func DefaultServiceConfig(jwtSecret string) ServiceConfig {
+	if jwtSecret == "" {
+		jwtSecret = "super-secret-mvp-jwt-key-change-in-production"
+	}
+	return ServiceConfig{
+		JWTSecret:            []byte(jwtSecret),
+		AccessTokenDuration:  15 * time.Minute,
+		RefreshTokenDuration: 7 * 24 * time.Hour,
+	}
+}
+
+// UserServiceImpl implements the UserService interface.
+type UserServiceImpl struct {
+	repo   UserRepository
+	config ServiceConfig
+}
+
+// NewUserService creates a new instance of UserService.
+func NewUserService(repo UserRepository, cfg ServiceConfig) *UserServiceImpl {
+	return &UserServiceImpl{
+		repo:   repo,
+		config: cfg,
+	}
+}
+
+// Register handles user registration, password hashing, and token issuance.
+func (s *UserServiceImpl) Register(ctx context.Context, req RegisterRequest) (*AuthResponse, error) {
+	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+	req.FullName = strings.TrimSpace(req.FullName)
+
+	if req.Email == "" || req.Password == "" || req.FullName == "" {
+		return nil, errors.New("email, password, and full name are required")
+	}
+
+	if _, err := mail.ParseAddress(req.Email); err != nil {
+		return nil, errors.New("invalid email address format")
+	}
+
+	if len(req.Password) < 8 {
+		return nil, errors.New("password must be at least 8 characters long")
+	}
+
+	// Check if user already exists
+	existingUser, err := s.repo.GetByEmail(ctx, req.Email)
+	if err == nil && existingUser != nil {
+		return nil, ErrEmailAlreadyExists
+	}
+
+	// Hash password using bcrypt
+	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	now := time.Now().UTC()
+	userID := generateUUID()
+
+	newUser := &User{
+		ID:           userID,
+		Email:        req.Email,
+		PasswordHash: string(hashedBytes),
+		FullName:     req.FullName,
+		Role:         "user",
+		IsActive:     true,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+
+	if err := s.repo.Create(ctx, newUser); err != nil {
+		return nil, err
+	}
+
+	// Issue Tokens & Session
+	return s.createAuthResponse(ctx, newUser, "", "")
+}
+
+// Login authenticates user credentials and issues access & refresh tokens.
+func (s *UserServiceImpl) Login(ctx context.Context, req LoginRequest, userAgent, clientIP string) (*AuthResponse, error) {
+	email := strings.TrimSpace(strings.ToLower(req.Email))
+	if email == "" || req.Password == "" {
+		return nil, errors.New("email and password are required")
+	}
+
+	u, err := s.repo.GetByEmail(ctx, email)
+	if err != nil {
+		return nil, ErrInvalidCredentials
+	}
+
+	if !u.IsActive {
+		return nil, errors.New("user account is deactivated")
+	}
+
+	// Verify password hash
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)); err != nil {
+		return nil, ErrInvalidCredentials
+	}
+
+	return s.createAuthResponse(ctx, u, userAgent, clientIP)
+}
+
+// RefreshToken validates a refresh token and generates a fresh JWT access token.
+func (s *UserServiceImpl) RefreshToken(ctx context.Context, refreshToken string) (*AuthResponse, error) {
+	if refreshToken == "" {
+		return nil, ErrInvalidToken
+	}
+
+	session, err := s.repo.GetSessionByRefreshToken(ctx, refreshToken)
+	if err != nil {
+		return nil, ErrSessionNotFound
+	}
+
+	if session.IsRevoked || time.Now().After(session.ExpiresAt) {
+		return nil, ErrSessionNotFound
+	}
+
+	user, err := s.repo.GetByID(ctx, session.UserID)
+	if err != nil {
+		return nil, ErrUserNotFound
+	}
+
+	if !user.IsActive {
+		return nil, errors.New("user account is deactivated")
+	}
+
+	// Generate new access token
+	accessToken, err := s.GenerateJWT(user)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AuthResponse{
+		User:         user.ToResponse(),
+		AccessToken:  accessToken,
+		RefreshToken: session.RefreshToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    int64(s.config.AccessTokenDuration.Seconds()),
+	}, nil
+}
+
+// GetProfile retrieves public user information by User ID.
+func (s *UserServiceImpl) GetProfile(ctx context.Context, userID string) (*UserResponse, error) {
+	u, err := s.repo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return u.ToResponse(), nil
+}
+
+// UpdateProfile modifies editable user fields.
+func (s *UserServiceImpl) UpdateProfile(ctx context.Context, userID string, req UpdateProfileRequest) (*UserResponse, error) {
+	u, err := s.repo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.FullName != "" {
+		u.FullName = strings.TrimSpace(req.FullName)
+	}
+	u.Bio = strings.TrimSpace(req.Bio)
+	u.AvatarURL = strings.TrimSpace(req.AvatarURL)
+
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+
+	return u.ToResponse(), nil
+}
+
+// Logout revokes the given session refresh token.
+func (s *UserServiceImpl) Logout(ctx context.Context, refreshToken string) error {
+	session, err := s.repo.GetSessionByRefreshToken(ctx, refreshToken)
+	if err != nil {
+		return nil // idempotent logout
+	}
+	return s.repo.RevokeSession(ctx, session.ID)
+}
+
+// GenerateJWT creates a signed HS256 JWT access token for a user.
+func (s *UserServiceImpl) GenerateJWT(u *User) (string, error) {
+	now := time.Now().UTC()
+	claims := JWTClaims{
+		UserID:    u.ID,
+		Email:     u.Email,
+		Role:      u.Role,
+		IssuedAt:  now.Unix(),
+		ExpiresAt: now.Add(s.config.AccessTokenDuration).Unix(),
+	}
+
+	headerJSON, _ := json.Marshal(map[string]string{
+		"alg": "HS256",
+		"typ": "JWT",
+	})
+	claimsJSON, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+
+	headerB64 := base64.RawURLEncoding.EncodeToString(headerJSON)
+	claimsB64 := base64.RawURLEncoding.EncodeToString(claimsJSON)
+
+	unsignedToken := headerB64 + "." + claimsB64
+
+	h := hmac.New(sha256.New, s.config.JWTSecret)
+	h.Write([]byte(unsignedToken))
+	signature := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+
+	return unsignedToken + "." + signature, nil
+}
+
+// ValidateToken parses and verifies an HS256 JWT string, returning the User ID.
+func (s *UserServiceImpl) ValidateToken(tokenString string) (string, error) {
+	parts := strings.Split(tokenString, ".")
+	if len(parts) != 3 {
+		return "", ErrInvalidToken
+	}
+
+	unsignedToken := parts[0] + "." + parts[1]
+	h := hmac.New(sha256.New, s.config.JWTSecret)
+	h.Write([]byte(unsignedToken))
+	expectedSignature := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+
+	if !hmac.Equal([]byte(parts[2]), []byte(expectedSignature)) {
+		return "", ErrInvalidToken
+	}
+
+	claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", ErrInvalidToken
+	}
+
+	var claims JWTClaims
+	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+		return "", ErrInvalidToken
+	}
+
+	if time.Now().Unix() > claims.ExpiresAt {
+		return "", ErrInvalidToken
+	}
+
+	return claims.UserID, nil
+}
+
+// Helper methods
+
+func (s *UserServiceImpl) createAuthResponse(ctx context.Context, u *User, userAgent, clientIP string) (*AuthResponse, error) {
+	accessToken, err := s.GenerateJWT(u)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate access token: %w", err)
+	}
+
+	refreshTokenBytes := make([]byte, 32)
+	_, _ = rand.Read(refreshTokenBytes)
+	refreshToken := hex.EncodeToString(refreshTokenBytes)
+
+	now := time.Now().UTC()
+	session := &UserSession{
+		ID:           generateUUID(),
+		UserID:       u.ID,
+		RefreshToken: refreshToken,
+		UserAgent:    userAgent,
+		ClientIP:     clientIP,
+		IsRevoked:    false,
+		ExpiresAt:    now.Add(s.config.RefreshTokenDuration),
+		CreatedAt:    now,
+	}
+
+	if err := s.repo.CreateSession(ctx, session); err != nil {
+		return nil, fmt.Errorf("failed to create user session: %w", err)
+	}
+
+	return &AuthResponse{
+		User:         u.ToResponse(),
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    int64(s.config.AccessTokenDuration.Seconds()),
+	}, nil
+}
+
+// generateUUID produces a random 36-character UUID v4 string.
+func generateUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}

@@ -1,0 +1,49 @@
+{
+    # Global options
+    admin off
+    servers {
+        protocol {
+            # Enable HTTP/3 (QUIC) transport
+            experimental_http3
+        }
+    }
+}
+
+# Edge API Gateway Domain (Development / Local testing)
+:443, api.localhost {
+    # TLS Configuration (Auto-self signed for localhost, Let's Encrypt for prod)
+    tls internal
+
+    # Compression
+    encode zstd gzip
+
+    # Request ID and Security Headers
+    header {
+        X-Frame-Options "DENY"
+        X-Content-Type-Options "nosniff"
+        X-XSS-Protection "1; mode=block"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    }
+
+    # Route: Python AI Recommendation REST API
+    handle /v1/recommendations* {
+        reverse_proxy ai_recommendation:8000
+    }
+    handle /v1/embeddings* {
+        reverse_proxy ai_recommendation:8000
+    }
+
+    # Route: gRPC Services
+    handle /ai.v1.InferenceService/* {
+        reverse_proxy h2c://ai_recommendation:50051
+    }
+
+    # Default Route: Go Modular Monolith API
+    handle /* {
+        reverse_proxy go_api:8080 {
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+}

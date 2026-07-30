@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"easy/internal/server"
+)
+
+func main() {
+	// Initialize structured JSON logger
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+	slog.SetDefault(logger)
+
+	// Load configuration from environment variables or sensible defaults
+	cfg := loadConfig()
+
+	logger.Info("Initializing Go API Server...",
+		slog.String("env", cfg.Env),
+		slog.String("port", cfg.Port),
+		slog.Float64("rate_limit_rps", cfg.RateLimitRPS),
+	)
+
+	// Create router instance and configure routes + middleware
+	router := server.NewRouter(cfg, logger)
+	handler := router.SetupRoutes()
+
+	// Initialize HTTP server with explicit timeouts for production safety
+	addr := fmt.Sprintf(":%s", cfg.Port)
+	srv := &http.Server{
+		Addr:         addr,
+		Handler:      handler,
+		ReadTimeout:  cfg.ReadTimeout,
+		WriteTimeout: cfg.WriteTimeout,
+		IdleTimeout:  cfg.IdleTimeout,
+	}
+
+	// Listen for OS signals (SIGINT, SIGTERM) for graceful shutdown
+	stopChan := make(chan os.Signal, 1)
+	signal.Notify(stopChan, os.Interrupt, syscall.SIGTERM)
+
+	// Start API server in background goroutine
+	go func() {
+		logger.Info(fmt.Sprintf("API Server active and listening on %s", addr))
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("API Server failed unexpectedly", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+	}()
+
+	// Block until signal received
+	sig := <-stopChan
+	logger.Info("Signal received, initiating graceful server shutdown...", slog.String("signal", sig.String()))
+
+	// Context with timeout for server shutdown drain
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+
+	if err := srv.Shutdown(ctx); err != nil {
+		logger.Error("Server forced to shutdown prematurely", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	logger.Info("API Server shutdown completed cleanly")
+}
+
+// loadConfig reads server parameters from environment variables with fallback defaults.
+func loadConfig() *server.Config {
+	cfg := server.DefaultConfig()
+
+	if port := os.Getenv("PORT"); port != "" {
+		cfg.Port = port
+	}
+	if env := os.Getenv("ENV"); env != "" {
+		cfg.Env = env
+	}
+	if secret := os.Getenv("JWT_SECRET"); secret != "" {
+		cfg.JWTSecret = secret
+	}
+	if rpsStr := os.Getenv("RATE_LIMIT_RPS"); rpsStr != "" {
+		if rps, err := strconv.ParseFloat(rpsStr, 64); err == nil {
+			cfg.RateLimitRPS = rps
+		}
+	}
+	if burstStr := os.Getenv("RATE_LIMIT_BURST"); burstStr != "" {
+		if burst, err := strconv.Atoi(burstStr); err == nil {
+			cfg.RateLimitBurst = burst
+		}
+	}
+
+	return cfg
+}

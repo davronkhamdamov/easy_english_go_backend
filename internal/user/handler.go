@@ -1,0 +1,234 @@
+package user
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+)
+
+type contextKey string
+
+const UserIDContextKey contextKey = "user_id"
+
+// UserHandler handles HTTP requests for user management and authentication.
+type UserHandler struct {
+	service UserService
+}
+
+// NewUserHandler initializes a new UserHandler instance.
+func NewUserHandler(service UserService) *UserHandler {
+	return &UserHandler{service: service}
+}
+
+// RegisterRoutes registers all HTTP endpoints onto a standard http.ServeMux or router.
+func (h *UserHandler) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/auth/register", h.RegisterHandler)
+	mux.HandleFunc("POST /api/v1/auth/login", h.LoginHandler)
+	mux.HandleFunc("POST /api/v1/auth/refresh", h.RefreshTokenHandler)
+	mux.HandleFunc("POST /api/v1/auth/logout", h.LogoutHandler)
+
+	// Protected routes
+	mux.HandleFunc("GET /api/v1/users/me", h.AuthMiddleware(h.GetProfileHandler))
+	mux.HandleFunc("PUT /api/v1/users/me", h.AuthMiddleware(h.UpdateProfileHandler))
+}
+
+// RegisterHandler handles user registration requests.
+func (h *UserHandler) RegisterHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req RegisterRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	res, err := h.service.Register(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, ErrEmailAlreadyExists) {
+			respondError(w, http.StatusConflict, err.Error())
+			return
+		}
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusCreated, res)
+}
+
+// LoginHandler handles user authentication requests.
+func (h *UserHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req LoginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	userAgent := r.UserAgent()
+	clientIP := getClientIP(r)
+
+	res, err := h.service.Login(r.Context(), req, userAgent, clientIP)
+	if err != nil {
+		if errors.Is(err, ErrInvalidCredentials) {
+			respondError(w, http.StatusUnauthorized, "Invalid email or password")
+			return
+		}
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, res)
+}
+
+// RefreshTokenHandler handles refresh token rotation and access token renewal.
+func (h *UserHandler) RefreshTokenHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req RefreshTokenRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	res, err := h.service.RefreshToken(r.Context(), req.RefreshToken)
+	if err != nil {
+		respondError(w, http.StatusUnauthorized, "Invalid or expired refresh token")
+		return
+	}
+
+	respondJSON(w, http.StatusOK, res)
+}
+
+// GetProfileHandler returns the profile of the currently authenticated user.
+func (h *UserHandler) GetProfileHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	userID, ok := r.Context().Value(UserIDContextKey).(string)
+	if !ok || userID == "" {
+		respondError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	profile, err := h.service.GetProfile(r.Context(), userID)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			respondError(w, http.StatusNotFound, "User profile not found")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "Internal server error")
+		return
+	}
+
+	respondJSON(w, http.StatusOK, profile)
+}
+
+// UpdateProfileHandler updates profile details for the authenticated user.
+func (h *UserHandler) UpdateProfileHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPatch {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	userID, ok := r.Context().Value(UserIDContextKey).(string)
+	if !ok || userID == "" {
+		respondError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	var req UpdateProfileRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	updated, err := h.service.UpdateProfile(r.Context(), userID, req)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			respondError(w, http.StatusNotFound, "User not found")
+			return
+		}
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, updated)
+}
+
+// LogoutHandler revokes the active refresh token session.
+func (h *UserHandler) LogoutHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req RefreshTokenRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.RefreshToken != "" {
+		_ = h.service.Logout(r.Context(), req.RefreshToken)
+	}
+
+	respondJSON(w, http.StatusOK, map[string]string{"message": "Successfully logged out"})
+}
+
+// AuthMiddleware validates JWT Bearer tokens and extracts UserID into Context.
+func (h *UserHandler) AuthMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		authHeader := r.Header.Get("Authorization")
+		if authHeader == "" {
+			respondError(w, http.StatusUnauthorized, "Authorization header required")
+			return
+		}
+
+		parts := strings.SplitN(authHeader, " ", 2)
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+			respondError(w, http.StatusUnauthorized, "Authorization header must be Bearer <token>")
+			return
+		}
+
+		userID, err := h.service.ValidateToken(parts[1])
+		if err != nil {
+			respondError(w, http.StatusUnauthorized, "Invalid or expired access token")
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), UserIDContextKey, userID)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+// Response Helpers
+
+func respondJSON(w http.ResponseWriter, statusCode int, payload interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func respondError(w http.ResponseWriter, statusCode int, message string) {
+	respondJSON(w, statusCode, map[string]string{"error": message})
+}
+
+func getClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		return strings.TrimSpace(parts[0])
+	}
+	if xreal := r.Header.Get("X-Real-IP"); xreal != "" {
+		return strings.TrimSpace(xreal)
+	}
+	return r.RemoteAddr
+}
