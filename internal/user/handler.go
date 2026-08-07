@@ -26,11 +26,14 @@ func NewUserHandler(service UserService) *UserHandler {
 func (h *UserHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register", h.RegisterHandler)
 	mux.HandleFunc("POST /api/v1/auth/login", h.LoginHandler)
+	mux.HandleFunc("POST /api/v1/auth/google", h.GoogleAuthHandler)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.RefreshTokenHandler)
 	mux.HandleFunc("POST /api/v1/auth/logout", h.LogoutHandler)
 
 	// Protected routes
 	mux.HandleFunc("GET /api/v1/users/me", h.AuthMiddleware(h.GetProfileHandler))
+	mux.HandleFunc("POST /api/v1/users/me", h.AuthMiddleware(h.CreateProfileHandler))
+	mux.HandleFunc("POST /api/v1/users/profile", h.AuthMiddleware(h.CreateProfileHandler))
 	mux.HandleFunc("PUT /api/v1/users/me", h.AuthMiddleware(h.UpdateProfileHandler))
 }
 
@@ -89,6 +92,35 @@ func (h *UserHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, res)
 }
 
+type GoogleAuthRequest struct {
+	IDToken string `json:"id_token"`
+}
+
+// GoogleAuthHandler handles Firebase & Google OAuth authentication requests.
+func (h *UserHandler) GoogleAuthHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req GoogleAuthRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.IDToken == "" {
+		respondError(w, http.StatusBadRequest, "id_token parameter is required")
+		return
+	}
+
+	userAgent := r.UserAgent()
+	clientIP := getClientIP(r)
+
+	res, err := h.service.GoogleLogin(r.Context(), req.IDToken, userAgent, clientIP)
+	if err != nil {
+		respondError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, res)
+}
+
 // RefreshTokenHandler handles refresh token rotation and access token renewal.
 func (h *UserHandler) RefreshTokenHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -135,6 +167,38 @@ func (h *UserHandler) GetProfileHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	respondJSON(w, http.StatusOK, profile)
+}
+
+// CreateProfileHandler handles initial user profile creation/setup.
+func (h *UserHandler) CreateProfileHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	userID, ok := r.Context().Value(UserIDContextKey).(string)
+	if !ok || userID == "" {
+		respondError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	var req CreateProfileRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	profile, err := h.service.CreateProfile(r.Context(), userID, req)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			respondError(w, http.StatusNotFound, "User not found")
+			return
+		}
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusCreated, profile)
 }
 
 // UpdateProfileHandler updates profile details for the authenticated user.

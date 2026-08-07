@@ -57,6 +57,14 @@ type LoginRequest struct {
 	Password string `json:"password"`
 }
 
+// CreateProfileRequest holds fields for initial profile setup.
+type CreateProfileRequest struct {
+	FullName  string `json:"full_name"`
+	Bio       string `json:"bio,omitempty"`
+	AvatarURL string `json:"avatar_url,omitempty"`
+	Role      string `json:"role,omitempty"`
+}
+
 // UpdateProfileRequest holds fields allowed for profile updates.
 type UpdateProfileRequest struct {
 	FullName  string `json:"full_name"`
@@ -127,8 +135,10 @@ type UserRepository interface {
 type UserService interface {
 	Register(ctx context.Context, req RegisterRequest) (*AuthResponse, error)
 	Login(ctx context.Context, req LoginRequest, userAgent, clientIP string) (*AuthResponse, error)
+	GoogleLogin(ctx context.Context, idToken string, userAgent, clientIP string) (*AuthResponse, error)
 	RefreshToken(ctx context.Context, refreshToken string) (*AuthResponse, error)
 	GetProfile(ctx context.Context, userID string) (*UserResponse, error)
+	CreateProfile(ctx context.Context, userID string, req CreateProfileRequest) (*UserResponse, error)
 	UpdateProfile(ctx context.Context, userID string, req UpdateProfileRequest) (*UserResponse, error)
 	Logout(ctx context.Context, refreshToken string) error
 	ValidateToken(tokenString string) (string, error) // Returns UserID if valid

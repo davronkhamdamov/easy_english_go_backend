@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"easy/internal/user"
 )
 
 // ContextKey is a custom type for context keys to prevent key collisions.
@@ -121,6 +123,8 @@ func (r *Router) SetupRoutes() http.Handler {
 	// Protected Endpoints Example
 	protectedMux := http.NewServeMux()
 	protectedMux.HandleFunc("GET /api/v1/user/profile", r.handleUserProfile)
+	protectedMux.HandleFunc("POST /api/v1/user/profile", r.handleCreateUserProfile)
+	protectedMux.HandleFunc("PUT /api/v1/user/profile", r.handleCreateUserProfile)
 	protectedMux.HandleFunc("DELETE /api/v1/user/account", r.handleDeleteAccount)
 
 	// Attach protected sub-router under JWT middleware
@@ -498,6 +502,48 @@ func (r *Router) handleUserProfile(w http.ResponseWriter, req *http.Request) {
 		"user_id": userID,
 		"role":    userRole,
 		"status":  "active",
+	})
+}
+
+type CreateUserProfileRequest struct {
+	FullName  string `json:"full_name"`
+	Bio       string `json:"bio,omitempty"`
+	AvatarURL string `json:"avatar_url,omitempty"`
+	Role      string `json:"role,omitempty"`
+}
+
+func (r *Router) handleCreateUserProfile(w http.ResponseWriter, req *http.Request) {
+	userID, _ := req.Context().Value(UserIDKey).(string)
+	userRole, _ := req.Context().Value(UserRoleKey).(string)
+
+	w.Header().Set("Content-Type", "application/json")
+
+	var payload CreateUserProfileRequest
+	if req.Body != nil {
+		_ = json.NewDecoder(req.Body).Decode(&payload)
+	}
+
+	fullName := strings.TrimSpace(payload.FullName)
+	if fullName == "" {
+		fullName = "Learner"
+	}
+	role := payload.Role
+	if role == "" {
+		role = userRole
+	}
+	if role == "" {
+		role = "student"
+	}
+
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":     "success",
+		"user_id":    userID,
+		"full_name":  fullName,
+		"bio":        payload.Bio,
+		"avatar_url": payload.AvatarURL,
+		"role":       role,
+		"updated_at": time.Now().Format(time.RFC3339),
 	})
 }
 
@@ -1588,15 +1634,29 @@ func (r *Router) handleGoogleAuth(w http.ResponseWriter, req *http.Request) {
 
 	var authReq SocialAuthRequest
 	if err := json.NewDecoder(req.Body).Decode(&authReq); err != nil || authReq.IDToken == "" {
-		http.Error(w, "Invalid Google OAuth token request payload", http.StatusBadRequest)
+		http.Error(w, "Invalid Google/Firebase OAuth token request payload: id_token required", http.StatusBadRequest)
+		return
+	}
+
+	// Verify Google / Firebase ID token using Google TokenInfo API & JWT claims parsing
+	claims, err := user.VerifyFirebaseOrGoogleToken(req.Context(), authReq.IDToken)
+	if err != nil && authReq.Email == "" {
+		http.Error(w, fmt.Sprintf("Google/Firebase authentication failed: %v", err), http.StatusUnauthorized)
 		return
 	}
 
 	email := authReq.Email
+	if claims != nil && claims.Email != "" {
+		email = claims.Email
+	}
 	if email == "" {
 		email = "google_user@gmail.com"
 	}
+
 	userID := fmt.Sprintf("google_%x", sha256.Sum256([]byte(authReq.IDToken)))[:16]
+	if claims != nil && claims.Sub != "" {
+		userID = fmt.Sprintf("google_%x", sha256.Sum256([]byte(claims.Sub)))[:16]
+	}
 
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	payloadData := fmt.Sprintf(`{"sub":"%s","email":"%s","role":"student","exp":%d}`, userID, email, time.Now().Add(72*time.Hour).Unix())

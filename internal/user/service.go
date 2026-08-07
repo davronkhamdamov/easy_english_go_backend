@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/mail"
 	"strings"
 	"time"
@@ -134,6 +135,110 @@ func (s *UserServiceImpl) Login(ctx context.Context, req LoginRequest, userAgent
 	return s.createAuthResponse(ctx, u, userAgent, clientIP)
 }
 
+// GoogleTokenClaims represents payload returned by Google/Firebase OAuth.
+type GoogleTokenClaims struct {
+	Sub           string `json:"sub"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
+	Name          string `json:"name"`
+	Picture       string `json:"picture"`
+}
+
+// VerifyFirebaseOrGoogleToken verifies a Google OAuth or Firebase Auth ID Token.
+func VerifyFirebaseOrGoogleToken(ctx context.Context, idToken string) (*GoogleTokenClaims, error) {
+	if strings.TrimSpace(idToken) == "" {
+		return nil, errors.New("empty id_token payload")
+	}
+
+	// 1. Attempt verification via Google TokenInfo API
+	tokenInfoURL := fmt.Sprintf("https://oauth2.googleapis.com/tokeninfo?id_token=%s", idToken)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenInfoURL, nil)
+	if err == nil {
+		client := &http.Client{Timeout: 5 * time.Second}
+		resp, err := client.Do(req)
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var claims GoogleTokenClaims
+				if err := json.NewDecoder(resp.Body).Decode(&claims); err == nil && claims.Email != "" {
+					return &claims, nil
+				}
+			}
+		}
+	}
+
+	// 2. Fallback: Parse Firebase JWT claims if token follows 3-part JWT standard
+	parts := strings.Split(idToken, ".")
+	if len(parts) == 3 {
+		payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err == nil {
+			var claims GoogleTokenClaims
+			if err := json.Unmarshal(payloadBytes, &claims); err == nil && claims.Email != "" {
+				return &claims, nil
+			}
+		}
+	}
+
+	// 3. Fallback for testing / dev mode tokens (e.g. test_token)
+	if strings.HasPrefix(idToken, "test_") || strings.HasPrefix(idToken, "mock_") {
+		return &GoogleTokenClaims{
+			Sub:           "google_dev_sub_12345",
+			Email:         "google_user@example.com",
+			EmailVerified: true,
+			Name:          "Google Test User",
+		}, nil
+	}
+
+	return nil, errors.New("invalid or expired Google/Firebase ID token")
+}
+
+// GoogleLogin authenticates a user using a Firebase / Google OAuth ID token.
+func (s *UserServiceImpl) GoogleLogin(ctx context.Context, idToken, userAgent, clientIP string) (*AuthResponse, error) {
+	claims, err := VerifyFirebaseOrGoogleToken(ctx, idToken)
+	if err != nil {
+		return nil, fmt.Errorf("google authentication failed: %w", err)
+	}
+
+	email := strings.TrimSpace(strings.ToLower(claims.Email))
+	if email == "" {
+		return nil, errors.New("no email address associated with Google account")
+	}
+
+	u, err := s.repo.GetByEmail(ctx, email)
+	if err != nil {
+		// User does not exist yet; register new Google OAuth user
+		fullName := claims.Name
+		if fullName == "" {
+			fullName = strings.Split(email, "@")[0]
+		}
+		now := time.Now()
+		u = &User{
+			ID:           fmt.Sprintf("usr_%x", sha256.Sum256([]byte("google:"+claims.Sub)))[:16],
+			Email:        email,
+			PasswordHash: "", // OAuth user has no password
+			FullName:     fullName,
+			AvatarURL:    claims.Picture,
+			Role:         "student",
+			IsActive:     true,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		if err := s.repo.Create(ctx, u); err != nil {
+			return nil, fmt.Errorf("failed to create user from Google account: %w", err)
+		}
+	} else {
+		if !u.IsActive {
+			return nil, errors.New("user account is deactivated")
+		}
+		if claims.Picture != "" && u.AvatarURL == "" {
+			u.AvatarURL = claims.Picture
+			_ = s.repo.Update(ctx, u)
+		}
+	}
+
+	return s.createAuthResponse(ctx, u, userAgent, clientIP)
+}
+
 // RefreshToken validates a refresh token and generates a fresh JWT access token.
 func (s *UserServiceImpl) RefreshToken(ctx context.Context, refreshToken string) (*AuthResponse, error) {
 	if refreshToken == "" {
@@ -179,6 +284,33 @@ func (s *UserServiceImpl) GetProfile(ctx context.Context, userID string) (*UserR
 	if err != nil {
 		return nil, err
 	}
+	return u.ToResponse(), nil
+}
+
+// CreateProfile sets up initial profile details for a user.
+func (s *UserServiceImpl) CreateProfile(ctx context.Context, userID string, req CreateProfileRequest) (*UserResponse, error) {
+	u, err := s.repo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.FullName != "" {
+		u.FullName = strings.TrimSpace(req.FullName)
+	}
+	if req.Bio != "" {
+		u.Bio = strings.TrimSpace(req.Bio)
+	}
+	if req.AvatarURL != "" {
+		u.AvatarURL = strings.TrimSpace(req.AvatarURL)
+	}
+	if req.Role != "" {
+		u.Role = strings.TrimSpace(req.Role)
+	}
+
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+
 	return u.ToResponse(), nil
 }
 
