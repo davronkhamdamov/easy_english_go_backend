@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // SchemaDDL provides PostgreSQL table DDL statements for migration & initialization.
@@ -255,3 +258,165 @@ func (r *PostgresRepository) RevokeAllUserSessions(ctx context.Context, userID s
 	}
 	return nil
 }
+
+// MemoryRepository implements UserRepository using thread-safe in-memory storage.
+type MemoryRepository struct {
+	mu       sync.RWMutex
+	users    map[string]*User
+	byEmail  map[string]*User
+	sessions map[string]*UserSession
+}
+
+// NewMemoryRepository initializes MemoryRepository and seeds initial admin/user accounts.
+func NewMemoryRepository() *MemoryRepository {
+	repo := &MemoryRepository{
+		users:    make(map[string]*User),
+		byEmail:  make(map[string]*User),
+		sessions: make(map[string]*UserSession),
+	}
+	repo.seedInitialData()
+	return repo
+}
+
+func (m *MemoryRepository) seedInitialData() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// Seed Admin User (password: "admin2026")
+	adminHash, _ := bcrypt.GenerateFromPassword([]byte("admin2026"), bcrypt.DefaultCost)
+	adminUser := &User{
+		ID:           "usr_admin_001",
+		Email:        "admin.lead@easyielts.com",
+		PasswordHash: string(adminHash),
+		FullName:     "Antigravity Lead Admin",
+		Role:         "admin",
+		IsActive:     true,
+		CreatedAt:    time.Now().UTC(),
+		UpdatedAt:    time.Now().UTC(),
+	}
+	m.users[adminUser.ID] = adminUser
+	m.byEmail[adminUser.Email] = adminUser
+
+	// Seed Student 1 (password: "password123")
+	userHash, _ := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.DefaultCost)
+	student1 := &User{
+		ID:           "usr_student_101",
+		Email:        "ronald.richards@gmail.com",
+		PasswordHash: string(userHash),
+		FullName:     "Ronald Richards",
+		Role:         "student",
+		IsActive:     true,
+		CreatedAt:    time.Now().UTC(),
+		UpdatedAt:    time.Now().UTC(),
+	}
+	m.users[student1.ID] = student1
+	m.byEmail[student1.Email] = student1
+}
+
+func (m *MemoryRepository) Create(ctx context.Context, u *User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, exists := m.byEmail[u.Email]; exists {
+		return ErrEmailAlreadyExists
+	}
+	m.users[u.ID] = u
+	m.byEmail[u.Email] = u
+	return nil
+}
+
+func (m *MemoryRepository) GetByID(ctx context.Context, id string) (*User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	u, exists := m.users[id]
+	if !exists {
+		return nil, ErrUserNotFound
+	}
+	return u, nil
+}
+
+func (m *MemoryRepository) GetByEmail(ctx context.Context, email string) (*User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	u, exists := m.byEmail[email]
+	if !exists {
+		return nil, ErrUserNotFound
+	}
+	return u, nil
+}
+
+func (m *MemoryRepository) Update(ctx context.Context, u *User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	existing, exists := m.users[u.ID]
+	if !exists {
+		return ErrUserNotFound
+	}
+	existing.FullName = u.FullName
+	existing.Bio = u.Bio
+	existing.AvatarURL = u.AvatarURL
+	existing.IsActive = u.IsActive
+	existing.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (m *MemoryRepository) Delete(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u, exists := m.users[id]
+	if !exists {
+		return ErrUserNotFound
+	}
+	delete(m.users, id)
+	delete(m.byEmail, u.Email)
+	return nil
+}
+
+func (m *MemoryRepository) CreateSession(ctx context.Context, s *UserSession) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.sessions[s.RefreshToken] = s
+	return nil
+}
+
+func (m *MemoryRepository) GetSessionByRefreshToken(ctx context.Context, token string) (*UserSession, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	s, exists := m.sessions[token]
+	if !exists {
+		return nil, ErrSessionNotFound
+	}
+	return s, nil
+}
+
+func (m *MemoryRepository) RevokeSession(ctx context.Context, sessionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, s := range m.sessions {
+		if s.ID == sessionID {
+			s.IsRevoked = true
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *MemoryRepository) RevokeAllUserSessions(ctx context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, s := range m.sessions {
+		if s.UserID == userID {
+			s.IsRevoked = true
+		}
+	}
+	return nil
+}
+

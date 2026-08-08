@@ -13,6 +13,9 @@ type Repository interface {
 	UpdateNotification(ctx context.Context, n *Notification) error
 	ListUserNotifications(ctx context.Context, userID string, limit, offset int) ([]*Notification, error)
 
+	SaveDeviceToken(ctx context.Context, reg *DeviceTokenRegistration) error
+	GetUserDeviceTokens(ctx context.Context, userID string) ([]*DeviceTokenRegistration, error)
+
 	CreateJobTask(ctx context.Context, task *JobTask) error
 	GetJobTask(ctx context.Context, id string) (*JobTask, error)
 	UpdateJobTask(ctx context.Context, task *JobTask) error
@@ -23,6 +26,7 @@ type MemoryRepository struct {
 	mu            sync.RWMutex
 	notifications map[string]*Notification
 	userIndex     map[string][]string // userID -> notification IDs
+	deviceTokens  map[string]map[string]*DeviceTokenRegistration // userID -> (token -> reg)
 	tasks         map[string]*JobTask
 }
 
@@ -30,9 +34,40 @@ func NewMemoryRepository() *MemoryRepository {
 	return &MemoryRepository{
 		notifications: make(map[string]*Notification),
 		userIndex:     make(map[string][]string),
+		deviceTokens:  make(map[string]map[string]*DeviceTokenRegistration),
 		tasks:         make(map[string]*JobTask),
 	}
 }
+
+func (m *MemoryRepository) SaveDeviceToken(ctx context.Context, reg *DeviceTokenRegistration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.deviceTokens[reg.UserID] == nil {
+		m.deviceTokens[reg.UserID] = make(map[string]*DeviceTokenRegistration)
+	}
+	cp := *reg
+	m.deviceTokens[reg.UserID][reg.DeviceToken] = &cp
+	return nil
+}
+
+func (m *MemoryRepository) GetUserDeviceTokens(ctx context.Context, userID string) ([]*DeviceTokenRegistration, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	tokens, exists := m.deviceTokens[userID]
+	if !exists {
+		return []*DeviceTokenRegistration{}, nil
+	}
+
+	res := make([]*DeviceTokenRegistration, 0, len(tokens))
+	for _, reg := range tokens {
+		cp := *reg
+		res = append(res, &cp)
+	}
+	return res, nil
+}
+
 
 func (m *MemoryRepository) CreateNotification(ctx context.Context, n *Notification) error {
 	m.mu.Lock()

@@ -25,6 +25,8 @@ func NewHandler(service Service, queue *QueueWorker) *Handler {
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/notifications/email", h.HandleSendEmail)
 	mux.HandleFunc("POST /api/v1/notifications/push", h.HandleSendPush)
+	mux.HandleFunc("POST /api/v1/notifications/devices", h.HandleRegisterDeviceToken)
+	mux.HandleFunc("GET /api/v1/notifications/devices/", h.HandleGetUserDeviceTokens)
 	mux.HandleFunc("POST /api/v1/notifications", h.HandleCreateNotification)
 	mux.HandleFunc("GET /api/v1/notifications/", h.HandleGetNotificationOrUser)
 	mux.HandleFunc("POST /api/v1/notifications/", h.HandleCancelNotification)
@@ -93,6 +95,56 @@ func (h *Handler) HandleSendPush(w http.ResponseWriter, r *http.Request) {
 		"task":         task,
 	})
 }
+
+// HandleRegisterDeviceToken handles POST /api/v1/notifications/devices.
+func (h *Handler) HandleRegisterDeviceToken(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req RegisterDeviceTokenRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if err := h.service.RegisterDeviceToken(r.Context(), req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{
+		"message": "device token registered successfully",
+	})
+}
+
+// HandleGetUserDeviceTokens handles GET /api/v1/notifications/devices/{userID}.
+func (h *Handler) HandleGetUserDeviceTokens(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	userID := strings.TrimPrefix(r.URL.Path, "/api/v1/notifications/devices/")
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "user ID is required")
+		return
+	}
+
+	tokens, err := h.service.GetUserDeviceTokens(r.Context(), userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_id": userID,
+		"devices": tokens,
+		"count":   len(tokens),
+	})
+}
+
 
 // HandleCreateNotification handles generic notification enqueue requests.
 func (h *Handler) HandleCreateNotification(w http.ResponseWriter, r *http.Request) {

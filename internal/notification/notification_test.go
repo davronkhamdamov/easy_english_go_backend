@@ -214,6 +214,39 @@ func TestHTTPHandlers(t *testing.T) {
 		}
 	})
 
+	t.Run("POST & GET /api/v1/notifications/devices", func(t *testing.T) {
+		body := map[string]any{
+			"user_id":      "usr_400",
+			"device_token": "fcm_test_token_999",
+			"platform":     "android",
+		}
+		jsonBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/devices", bytes.NewBuffer(jsonBytes))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected status 200 OK, got %d. Body: %s", rec.Code, rec.Body.String())
+		}
+
+		getReq := httptest.NewRequest(http.MethodGet, "/api/v1/notifications/devices/usr_400", nil)
+		getRec := httptest.NewRecorder()
+		mux.ServeHTTP(getRec, getReq)
+
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("expected status 200 OK for GET devices, got %d", getRec.Code)
+		}
+
+		var res map[string]any
+		if err := json.NewDecoder(getRec.Body).Decode(&res); err != nil {
+			t.Fatalf("failed to decode response: %v", err)
+		}
+		if count, ok := res["count"].(float64); !ok || count != 1 {
+			t.Fatalf("expected 1 device registered, got %v", res["count"])
+		}
+	})
+
 	t.Run("GET /api/v1/queue/stats", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/queue/stats", nil)
 		rec := httptest.NewRecorder()
@@ -234,3 +267,4 @@ func TestHTTPHandlers(t *testing.T) {
 		}
 	})
 }
+

@@ -202,3 +202,19 @@ type SendPushRequest struct {
 	Data        map[string]string `json:"data,omitempty"`
 	ScheduledAt *time.Time        `json:"scheduled_at,omitempty"`
 }
+
+// DeviceTokenRegistration represents a user's registered device push token.
+type DeviceTokenRegistration struct {
+	UserID      string    `json:"user_id"`
+	DeviceToken string    `json:"device_token"`
+	Platform    string    `json:"platform"` // "android", "ios", "web"
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// RegisterDeviceTokenRequest represents the API payload for registering an FCM token.
+type RegisterDeviceTokenRequest struct {
+	UserID      string `json:"user_id"`
+	DeviceToken string `json:"device_token"`
+	Platform    string `json:"platform,omitempty"`
+}
+

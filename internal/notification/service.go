@@ -24,6 +24,8 @@ type Service interface {
 	EnqueueNotification(ctx context.Context, req CreateNotificationRequest) (*Notification, *JobTask, error)
 	GetNotification(ctx context.Context, id string) (*Notification, error)
 	ListUserNotifications(ctx context.Context, userID string, limit, offset int) ([]*Notification, error)
+	RegisterDeviceToken(ctx context.Context, req RegisterDeviceTokenRequest) error
+	GetUserDeviceTokens(ctx context.Context, userID string) ([]*DeviceTokenRegistration, error)
 	CancelNotification(ctx context.Context, id string) error
 	GetJobTask(ctx context.Context, id string) (*JobTask, error)
 	ProcessJobTask(ctx context.Context, task *JobTask) error
@@ -279,6 +281,34 @@ func (s *NotificationService) GetNotification(ctx context.Context, id string) (*
 func (s *NotificationService) ListUserNotifications(ctx context.Context, userID string, limit, offset int) ([]*Notification, error) {
 	return s.repo.ListUserNotifications(ctx, userID, limit, offset)
 }
+
+func (s *NotificationService) RegisterDeviceToken(ctx context.Context, req RegisterDeviceTokenRequest) error {
+	if req.UserID == "" {
+		return errors.New("user_id is required")
+	}
+	if req.DeviceToken == "" {
+		return errors.New("device_token is required")
+	}
+	platform := req.Platform
+	if platform == "" {
+		platform = "android"
+	}
+	reg := &DeviceTokenRegistration{
+		UserID:      req.UserID,
+		DeviceToken: req.DeviceToken,
+		Platform:    platform,
+		UpdatedAt:   time.Now(),
+	}
+	return s.repo.SaveDeviceToken(ctx, reg)
+}
+
+func (s *NotificationService) GetUserDeviceTokens(ctx context.Context, userID string) ([]*DeviceTokenRegistration, error) {
+	if userID == "" {
+		return nil, errors.New("user_id is required")
+	}
+	return s.repo.GetUserDeviceTokens(ctx, userID)
+}
+
 
 func (s *NotificationService) CancelNotification(ctx context.Context, id string) error {
 	n, err := s.repo.GetNotification(ctx, id)
