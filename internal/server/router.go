@@ -112,15 +112,25 @@ func (r *Router) SetupRoutes() http.Handler {
 	defer cancel()
 
 	var userRepo user.UserRepository
+	var notifRepo notification.Repository = notification.NewMemoryRepository()
+
 	pgDB, err := database.NewPostgresDB(ctx, pgCfg)
 	if err == nil {
-		pgRepo := user.NewPostgresRepository(pgDB.DB())
-		if initErr := pgRepo.InitSchema(ctx); initErr == nil {
-			userRepo = pgRepo
+		pgUserRepo := user.NewPostgresRepository(pgDB.DB())
+		if initErr := pgUserRepo.InitSchema(ctx); initErr == nil {
+			userRepo = pgUserRepo
 			slog.Info("PostgreSQL production database connected and user schema initialized successfully")
 		} else {
-			slog.Warn("PostgreSQL schema init failed, falling back to MemoryRepository", slog.String("error", initErr.Error()))
+			slog.Warn("PostgreSQL user schema init failed, falling back to MemoryRepository", slog.String("error", initErr.Error()))
 			userRepo = user.NewMemoryRepository()
+		}
+
+		pgNotifRepo := notification.NewPostgresRepository(pgDB.DB())
+		if initErr := pgNotifRepo.InitSchema(ctx); initErr == nil {
+			notifRepo = pgNotifRepo
+			slog.Info("PostgreSQL notification schema initialized successfully (device_tokens, notifications, job_tasks)")
+		} else {
+			slog.Warn("PostgreSQL notification schema init failed, falling back to MemoryRepository", slog.String("error", initErr.Error()))
 		}
 	} else {
 		slog.Warn("PostgreSQL connection failed, falling back to MemoryRepository", slog.String("error", err.Error()))
@@ -128,7 +138,6 @@ func (r *Router) SetupRoutes() http.Handler {
 	}
 
 	// 1. Notification Domain Service & Handlers
-	notifRepo := notification.NewMemoryRepository()
 	redisClient := notification.NewMemoryRedisClient()
 	queueCfg := notification.DefaultQueueConfig()
 	queueWorker := notification.NewQueueWorker(redisClient, queueCfg)

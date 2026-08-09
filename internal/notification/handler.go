@@ -128,7 +128,12 @@ func (h *Handler) HandleGetUserDeviceTokens(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	userID := strings.TrimPrefix(r.URL.Path, "/api/v1/notifications/devices/")
+	userID := r.PathValue("id")
+	if userID == "" {
+		userID = strings.TrimPrefix(r.URL.Path, "/api/v1/notifications/devices/")
+	}
+	userID = strings.TrimSpace(userID)
+
 	if userID == "" {
 		writeError(w, http.StatusBadRequest, "user ID is required")
 		return
