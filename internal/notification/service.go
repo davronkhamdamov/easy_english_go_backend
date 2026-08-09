@@ -140,8 +140,10 @@ func (s *NotificationService) EnqueueEmail(ctx context.Context, req SendEmailReq
 
 // EnqueuePush prepares and enqueues a push notification job task.
 func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushRequest) (*Notification, *JobTask, error) {
-	deviceToken := req.DeviceToken
-	if deviceToken == "" {
+	var targetTokens []string
+	if req.DeviceToken != "" {
+		targetTokens = append(targetTokens, req.DeviceToken)
+	} else {
 		if req.UserID == "" {
 			return nil, nil, errors.New("either user_id or device_token is required for push notification")
 		}
@@ -149,70 +151,88 @@ func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushReque
 		if err != nil || len(tokens) == 0 {
 			return nil, nil, fmt.Errorf("no registered device tokens found for user %s", req.UserID)
 		}
-		deviceToken = tokens[0].DeviceToken
-	}
-
-	pushPayload := PushPayload{
-		Title:       req.Title,
-		Body:        req.Body,
-		ImageURL:    req.ImageURL,
-		ActionURL:   req.ActionURL,
-		Data:        req.Data,
-		DeviceToken: deviceToken,
-	}
-
-	payloadBytes, err := json.Marshal(pushPayload)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to marshal push payload: %w", err)
-	}
-
-	notifID := generateID("notif")
-	now := time.Now()
-	n := &Notification{
-		ID:          notifID,
-		UserID:      req.UserID,
-		Type:        TypePush,
-		Status:      StatusQueued,
-		Title:       req.Title,
-		Body:        req.Body,
-		Recipient:   deviceToken,
-		Payload:     payloadBytes,
-		MaxRetries:  3,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		ScheduledAt: req.ScheduledAt,
-	}
-
-	if err := s.repo.CreateNotification(ctx, n); err != nil {
-		return nil, nil, fmt.Errorf("failed to store notification: %w", err)
-	}
-
-	taskID := generateID("task")
-	task := &JobTask{
-		ID:         taskID,
-		Queue:      "queue:default",
-		Type:       TaskTypePush,
-		Payload:    payloadBytes,
-		Status:     JobStatusPending,
-		MaxRetries: 3,
-		CreatedAt:  now,
-	}
-
-	if req.ScheduledAt != nil && req.ScheduledAt.After(now) {
-		task.ExecuteAt = *req.ScheduledAt
-	}
-
-	if err := s.repo.CreateJobTask(ctx, task); err != nil {
-		return nil, nil, fmt.Errorf("failed to store job task: %w", err)
-	}
-
-	if s.queue != nil {
-		if err := s.queue.Enqueue(ctx, task); err != nil {
-			return nil, nil, fmt.Errorf("failed to enqueue job task: %w", err)
+		for _, t := range tokens {
+			if t.DeviceToken != "" {
+				targetTokens = append(targetTokens, t.DeviceToken)
+			}
 		}
 	}
 
-	return n, task, nil
+	if len(targetTokens) == 0 {
+		return nil, nil, fmt.Errorf("no valid device tokens available for user %s", req.UserID)
+	}
+
+	var firstNotif *Notification
+	var firstTask *JobTask
+
+	for i, deviceToken := range targetTokens {
+		pushPayload := PushPayload{
+			Title:       req.Title,
+			Body:        req.Body,
+			ImageURL:    req.ImageURL,
+			ActionURL:   req.ActionURL,
+			Data:        req.Data,
+			DeviceToken: deviceToken,
+		}
+
+		payloadBytes, err := json.Marshal(pushPayload)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to marshal push payload: %w", err)
+		}
+
+		notifID := generateID("notif")
+		now := time.Now()
+		n := &Notification{
+			ID:          notifID,
+			UserID:      req.UserID,
+			Type:        TypePush,
+			Status:      StatusQueued,
+			Title:       req.Title,
+			Body:        req.Body,
+			Recipient:   deviceToken,
+			Payload:     payloadBytes,
+			MaxRetries:  3,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			ScheduledAt: req.ScheduledAt,
+		}
+
+		if err := s.repo.CreateNotification(ctx, n); err != nil {
+			return nil, nil, fmt.Errorf("failed to store notification: %w", err)
+		}
+
+		taskID := generateID("task")
+		task := &JobTask{
+			ID:         taskID,
+			Queue:      "queue:default",
+			Type:       TaskTypePush,
+			Payload:    payloadBytes,
+			Status:     JobStatusPending,
+			MaxRetries: 3,
+			CreatedAt:  now,
+		}
+
+		if req.ScheduledAt != nil && req.ScheduledAt.After(now) {
+			task.ExecuteAt = *req.ScheduledAt
+		}
+
+		if err := s.repo.CreateJobTask(ctx, task); err != nil {
+			return nil, nil, fmt.Errorf("failed to store job task: %w", err)
+		}
+
+		if s.queue != nil {
+			if err := s.queue.Enqueue(ctx, task); err != nil {
+				return nil, nil, fmt.Errorf("failed to enqueue job task: %w", err)
+			}
+		}
+
+		if i == 0 {
+			firstNotif = n
+			firstTask = task
+		}
+	}
+
+	return firstNotif, firstTask, nil
 }
 
 // EnqueueNotification handles generic notification creation and queuing.

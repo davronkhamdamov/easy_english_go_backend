@@ -68,9 +68,20 @@ func DefaultFCMConfig() FCMConfig {
 
 // NewFCMProvider parses the service account key file and creates an FCMProvider.
 func NewFCMProvider(cfg FCMConfig) (*FCMProvider, error) {
-	keyBytes, err := os.ReadFile(cfg.ServiceAccountKeyPath)
+	keyPath := cfg.ServiceAccountKeyPath
+	if keyPath == "" {
+		keyPath = "firebase-service-account.json"
+	}
+	keyBytes, err := os.ReadFile(keyPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read FCM service account key at %s: %w", cfg.ServiceAccountKeyPath, err)
+		// Fallback check root directory or /app/ path
+		if fallbackBytes, fallbackErr := os.ReadFile("../firebase-service-account.json"); fallbackErr == nil {
+			keyBytes = fallbackBytes
+		} else if fallbackBytes, fallbackErr := os.ReadFile("/app/firebase-service-account.json"); fallbackErr == nil {
+			keyBytes = fallbackBytes
+		} else {
+			return nil, fmt.Errorf("failed to read FCM service account key at %s: %w", keyPath, err)
+		}
 	}
 
 	var saKey serviceAccountKey
