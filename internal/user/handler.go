@@ -105,7 +105,9 @@ func (h *UserHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type GoogleAuthRequest struct {
-	IDToken string `json:"id_token"`
+	IDToken     string `json:"id_token"`
+	DeviceToken string `json:"device_token,omitempty"`
+	FCMToken    string `json:"fcm_token,omitempty"`
 }
 
 // GoogleAuthHandler handles Firebase & Google OAuth authentication requests.
@@ -124,7 +126,12 @@ func (h *UserHandler) GoogleAuthHandler(w http.ResponseWriter, r *http.Request) 
 	userAgent := r.UserAgent()
 	clientIP := getClientIP(r)
 
-	res, err := h.service.GoogleLogin(r.Context(), req.IDToken, userAgent, clientIP)
+	dt := req.DeviceToken
+	if dt == "" {
+		dt = req.FCMToken
+	}
+
+	res, err := h.service.GoogleLogin(r.Context(), req.IDToken, userAgent, clientIP, dt)
 	if err != nil {
 		respondError(w, http.StatusUnauthorized, err.Error())
 		return
@@ -453,6 +460,8 @@ func (h *UserHandler) AdminDeleteUserHandler(w http.ResponseWriter, r *http.Requ
 type AppleAuthRequest struct {
 	IdentityToken string `json:"identity_token"`
 	FullName      string `json:"full_name,omitempty"`
+	DeviceToken   string `json:"device_token,omitempty"`
+	FCMToken      string `json:"fcm_token,omitempty"`
 }
 
 // AppleAuthHandler handles Sign in with Apple authentication requests.
@@ -468,7 +477,12 @@ func (h *UserHandler) AppleAuthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.service.AppleLogin(r.Context(), req.IdentityToken, req.FullName, r.UserAgent(), getClientIP(r))
+	dt := req.DeviceToken
+	if dt == "" {
+		dt = req.FCMToken
+	}
+
+	res, err := h.service.AppleLogin(r.Context(), req.IdentityToken, req.FullName, r.UserAgent(), getClientIP(r), dt)
 	if err != nil {
 		respondError(w, http.StatusUnauthorized, err.Error())
 		return
@@ -492,17 +506,33 @@ func (h *UserHandler) RegisterDeviceTokenHandler(w http.ResponseWriter, r *http.
 
 	var req struct {
 		DeviceToken string `json:"device_token"`
+		FCMToken    string `json:"fcm_token,omitempty"`
 		Platform    string `json:"platform"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceToken == "" {
-		respondError(w, http.StatusBadRequest, "device_token is required")
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	token := req.DeviceToken
+	if token == "" {
+		token = req.FCMToken
+	}
+	if token == "" {
+		respondError(w, http.StatusBadRequest, "device_token or fcm_token is required")
+		return
+	}
+
+	if err := h.service.RegisterDeviceToken(r.Context(), userID, token, req.Platform); err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	respondJSON(w, http.StatusOK, map[string]any{
 		"message":      "Device token registered successfully",
 		"user_id":      userID,
-		"device_token": req.DeviceToken,
+		"device_token": token,
+		"fcm_token":    token,
 		"platform":     req.Platform,
 	})
 }

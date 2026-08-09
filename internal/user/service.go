@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"easy/internal/notification"
 )
 
 // JWTClaims defines standard and custom JWT claims structure.
@@ -48,16 +50,26 @@ func DefaultServiceConfig(jwtSecret string) ServiceConfig {
 
 // UserServiceImpl implements the UserService interface.
 type UserServiceImpl struct {
-	repo   UserRepository
-	config ServiceConfig
+	repo         UserRepository
+	config       ServiceConfig
+	notifService notification.Service
 }
 
 // NewUserService creates a new instance of UserService.
-func NewUserService(repo UserRepository, cfg ServiceConfig) *UserServiceImpl {
-	return &UserServiceImpl{
+func NewUserService(repo UserRepository, cfg ServiceConfig, notifService ...notification.Service) *UserServiceImpl {
+	svc := &UserServiceImpl{
 		repo:   repo,
 		config: cfg,
 	}
+	if len(notifService) > 0 {
+		svc.notifService = notifService[0]
+	}
+	return svc
+}
+
+// SetNotificationService sets the notification service instance.
+func (s *UserServiceImpl) SetNotificationService(notif notification.Service) {
+	s.notifService = notif
 }
 
 // Register handles user registration, password hashing, and token issuance.
@@ -132,7 +144,12 @@ func (s *UserServiceImpl) Login(ctx context.Context, req LoginRequest, userAgent
 		return nil, ErrInvalidCredentials
 	}
 
-	return s.createAuthResponse(ctx, u, userAgent, clientIP)
+	deviceToken := req.DeviceToken
+	if deviceToken == "" {
+		deviceToken = req.FCMToken
+	}
+
+	return s.createAuthResponse(ctx, u, userAgent, clientIP, deviceToken)
 }
 
 // GoogleTokenClaims represents payload returned by Google/Firebase OAuth.
@@ -193,7 +210,7 @@ func VerifyFirebaseOrGoogleToken(ctx context.Context, idToken string) (*GoogleTo
 }
 
 // GoogleLogin authenticates a user using a Firebase / Google OAuth ID token.
-func (s *UserServiceImpl) GoogleLogin(ctx context.Context, idToken, userAgent, clientIP string) (*AuthResponse, error) {
+func (s *UserServiceImpl) GoogleLogin(ctx context.Context, idToken, userAgent, clientIP string, deviceToken ...string) (*AuthResponse, error) {
 	claims, err := VerifyFirebaseOrGoogleToken(ctx, idToken)
 	if err != nil {
 		return nil, fmt.Errorf("google authentication failed: %w", err)
@@ -236,11 +253,16 @@ func (s *UserServiceImpl) GoogleLogin(ctx context.Context, idToken, userAgent, c
 		}
 	}
 
-	return s.createAuthResponse(ctx, u, userAgent, clientIP)
+	dt := ""
+	if len(deviceToken) > 0 {
+		dt = deviceToken[0]
+	}
+
+	return s.createAuthResponse(ctx, u, userAgent, clientIP, dt)
 }
 
 // AppleLogin authenticates a user using Sign in with Apple identity tokens.
-func (s *UserServiceImpl) AppleLogin(ctx context.Context, identityToken, fullName, userAgent, clientIP string) (*AuthResponse, error) {
+func (s *UserServiceImpl) AppleLogin(ctx context.Context, identityToken, fullName, userAgent, clientIP string, deviceToken ...string) (*AuthResponse, error) {
 	if identityToken == "" {
 		return nil, errors.New("identity_token parameter is required")
 	}
@@ -295,7 +317,12 @@ func (s *UserServiceImpl) AppleLogin(ctx context.Context, identityToken, fullNam
 		}
 	}
 
-	return s.createAuthResponse(ctx, u, userAgent, clientIP)
+	dt := ""
+	if len(deviceToken) > 0 {
+		dt = deviceToken[0]
+	}
+
+	return s.createAuthResponse(ctx, u, userAgent, clientIP, dt)
 }
 
 // RefreshToken validates a refresh token and generates a fresh JWT access token.
@@ -469,7 +496,7 @@ func (s *UserServiceImpl) ValidateToken(tokenString string) (string, error) {
 
 // Helper methods
 
-func (s *UserServiceImpl) createAuthResponse(ctx context.Context, u *User, userAgent, clientIP string) (*AuthResponse, error) {
+func (s *UserServiceImpl) createAuthResponse(ctx context.Context, u *User, userAgent, clientIP string, deviceToken ...string) (*AuthResponse, error) {
 	accessToken, err := s.GenerateJWT(u)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate access token: %w", err)
@@ -495,13 +522,84 @@ func (s *UserServiceImpl) createAuthResponse(ctx context.Context, u *User, userA
 		return nil, fmt.Errorf("failed to create user session: %w", err)
 	}
 
-	return &AuthResponse{
+	res := &AuthResponse{
 		User:         u.ToResponse(),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		TokenType:    "Bearer",
 		ExpiresIn:    int64(s.config.AccessTokenDuration.Seconds()),
-	}, nil
+	}
+
+	dt := ""
+	if len(deviceToken) > 0 && deviceToken[0] != "" {
+		dt = deviceToken[0]
+	}
+
+	if s.notifService != nil {
+		if dt != "" {
+			_ = s.notifService.RegisterDeviceToken(ctx, notification.RegisterDeviceTokenRequest{
+				UserID:      u.ID,
+				DeviceToken: dt,
+				Platform:    "android",
+			})
+			_, _, _ = s.notifService.EnqueuePush(ctx, notification.SendPushRequest{
+				UserID:      u.ID,
+				DeviceToken: dt,
+				Title:       "Your FCM Token",
+				Body:        fmt.Sprintf("Your FCM token: %s", dt),
+				Data:        map[string]string{"fcm_token": dt, "event": "user_login"},
+			})
+			res.FCMToken = dt
+			res.DeviceToken = dt
+		} else {
+			tokens, err := s.notifService.GetUserDeviceTokens(ctx, u.ID)
+			if err == nil && len(tokens) > 0 {
+				for _, t := range tokens {
+					_, _, _ = s.notifService.EnqueuePush(ctx, notification.SendPushRequest{
+						UserID:      u.ID,
+						DeviceToken: t.DeviceToken,
+						Title:       "Your FCM Token",
+						Body:        fmt.Sprintf("Your FCM token: %s", t.DeviceToken),
+						Data:        map[string]string{"fcm_token": t.DeviceToken, "event": "user_login"},
+					})
+				}
+				res.FCMToken = tokens[0].DeviceToken
+				res.DeviceToken = tokens[0].DeviceToken
+			}
+		}
+	} else if dt != "" {
+		res.FCMToken = dt
+		res.DeviceToken = dt
+	}
+
+	return res, nil
+}
+
+// RegisterDeviceToken registers user's FCM device token and sends push notification to themself.
+func (s *UserServiceImpl) RegisterDeviceToken(ctx context.Context, userID, deviceToken, platform string) error {
+	if userID == "" || deviceToken == "" {
+		return errors.New("user_id and device_token are required")
+	}
+	if platform == "" {
+		platform = "android"
+	}
+	if s.notifService != nil {
+		if err := s.notifService.RegisterDeviceToken(ctx, notification.RegisterDeviceTokenRequest{
+			UserID:      userID,
+			DeviceToken: deviceToken,
+			Platform:    platform,
+		}); err != nil {
+			return err
+		}
+		_, _, _ = s.notifService.EnqueuePush(ctx, notification.SendPushRequest{
+			UserID:      userID,
+			DeviceToken: deviceToken,
+			Title:       "Your FCM Token",
+			Body:        fmt.Sprintf("Your FCM token: %s", deviceToken),
+			Data:        map[string]string{"fcm_token": deviceToken, "event": "device_token_registered"},
+		})
+	}
+	return nil
 }
 
 // generateUUID produces a random 36-character UUID v4 string.

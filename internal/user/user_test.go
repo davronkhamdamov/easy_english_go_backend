@@ -244,3 +244,44 @@ func TestAdminUserCRUD(t *testing.T) {
 	}
 }
 
+func TestUserService_LoginSendsFCMTokenToUser(t *testing.T) {
+	repo := NewMockUserRepository()
+	cfg := DefaultServiceConfig("test-secret-key")
+	svc := NewUserService(repo, cfg)
+	ctx := context.Background()
+
+	// Register user
+	regReq := RegisterRequest{
+		Email:    "fcmuser@example.com",
+		Password: "password123",
+		FullName: "FCM Test User",
+	}
+	authRes, err := svc.Register(ctx, regReq)
+	if err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+
+	// Login with Device Token
+	fcmToken := "test_fcm_token_123456789"
+	loginReq := LoginRequest{
+		Email:       "fcmuser@example.com",
+		Password:    "password123",
+		DeviceToken: fcmToken,
+	}
+
+	loginRes, err := svc.Login(ctx, loginReq, "TestAgent", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Login with FCM token failed: %v", err)
+	}
+
+	if loginRes.FCMToken != fcmToken {
+		t.Errorf("Expected FCMToken %s in AuthResponse, got %s", fcmToken, loginRes.FCMToken)
+	}
+	if loginRes.DeviceToken != fcmToken {
+		t.Errorf("Expected DeviceToken %s in AuthResponse, got %s", fcmToken, loginRes.DeviceToken)
+	}
+	if loginRes.User.ID != authRes.User.ID {
+		t.Errorf("Expected User ID %s, got %s", authRes.User.ID, loginRes.User.ID)
+	}
+}
+

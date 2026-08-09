@@ -127,31 +127,40 @@ func (r *Router) SetupRoutes() http.Handler {
 		userRepo = user.NewMemoryRepository()
 	}
 
-	// 1. User Domain Service & Handlers
-	userService := user.NewUserService(userRepo, user.DefaultServiceConfig(r.Config.JWTSecret))
+	// 1. Notification Domain Service & Handlers
+	notifRepo := notification.NewMemoryRepository()
+	redisClient := notification.NewMemoryRedisClient()
+	queueCfg := notification.DefaultQueueConfig()
+	queueWorker := notification.NewQueueWorker(redisClient, queueCfg)
+
+	fcmCfg := notification.DefaultFCMConfig()
+	fcmProvider, err := notification.NewFCMProvider(fcmCfg)
+	if err != nil {
+		slog.Warn("FCM Provider initialization warning", slog.String("error", err.Error()))
+	}
+
+	notifService := notification.NewNotificationService(notifRepo, queueWorker, nil, fcmProvider)
+	_ = queueWorker.Start(context.Background())
+
+	notifHandler := notification.NewHandler(notifService, queueWorker)
+	notifHandler.RegisterRoutes(r.Mux)
+
+	// 2. User Domain Service & Handlers
+	userService := user.NewUserService(userRepo, user.DefaultServiceConfig(r.Config.JWTSecret), notifService)
 	r.UserHandler = user.NewUserHandler(userService)
 	r.UserHandler.RegisterRoutes(r.Mux)
 
-	// 2. Practice Content & Learning Domain Service & Handlers
+	// 3. Practice Content & Learning Domain Service & Handlers
 	practiceRepo := practice.NewMemoryRepository()
 	practiceService := practice.NewPracticeService(practiceRepo)
 	practiceHandler := practice.NewHandler(practiceService)
 	practiceHandler.RegisterRoutes(r.Mux)
 
-	// 3. Audit Log Domain Service & Handlers
+	// 4. Audit Log Domain Service & Handlers
 	auditRepo := audit.NewMemoryRepository()
 	auditService := audit.NewAuditService(auditRepo)
 	auditHandler := audit.NewHandler(auditService)
 	auditHandler.RegisterRoutes(r.Mux)
-
-	// 4. Notification Domain Service & Handlers
-	notifRepo := notification.NewMemoryRepository()
-	redisClient := notification.NewMemoryRedisClient()
-	queueCfg := notification.DefaultQueueConfig()
-	queueWorker := notification.NewQueueWorker(redisClient, queueCfg)
-	notifService := notification.NewNotificationService(notifRepo, queueWorker, nil, nil)
-	notifHandler := notification.NewHandler(notifService, queueWorker)
-	notifHandler.RegisterRoutes(r.Mux)
 
 	// 5. Microservice Engine Reverse Proxy
 	proxyHandler := NewProxyHandler(r.Logger)

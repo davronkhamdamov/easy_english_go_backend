@@ -57,8 +57,10 @@ type RegisterRequest struct {
 
 // LoginRequest holds fields required for user authentication.
 type LoginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	DeviceToken string `json:"device_token,omitempty"`
+	FCMToken    string `json:"fcm_token,omitempty"`
 }
 
 // CreateProfileRequest holds fields for initial profile setup.
@@ -156,6 +158,8 @@ type AuthResponse struct {
 	RefreshToken string        `json:"refresh_token"`
 	TokenType    string        `json:"token_type"`
 	ExpiresIn    int64         `json:"expires_in"` // Token lifetime in seconds
+	FCMToken     string        `json:"fcm_token,omitempty"`
+	DeviceToken  string        `json:"device_token,omitempty"`
 }
 
 // Domain Interfaces
@@ -181,8 +185,8 @@ type UserService interface {
 	Register(ctx context.Context, req RegisterRequest) (*AuthResponse, error)
 	Login(ctx context.Context, req LoginRequest, userAgent, clientIP string) (*AuthResponse, error)
 	AdminLogin(ctx context.Context, req LoginRequest, userAgent, clientIP string) (*AuthResponse, error)
-	GoogleLogin(ctx context.Context, idToken string, userAgent, clientIP string) (*AuthResponse, error)
-	AppleLogin(ctx context.Context, identityToken, fullName, userAgent, clientIP string) (*AuthResponse, error)
+	GoogleLogin(ctx context.Context, idToken string, userAgent, clientIP string, deviceToken ...string) (*AuthResponse, error)
+	AppleLogin(ctx context.Context, identityToken, fullName, userAgent, clientIP string, deviceToken ...string) (*AuthResponse, error)
 	RefreshToken(ctx context.Context, refreshToken string) (*AuthResponse, error)
 	GetProfile(ctx context.Context, userID string) (*UserResponse, error)
 	CreateProfile(ctx context.Context, userID string, req CreateProfileRequest) (*UserResponse, error)
@@ -193,4 +197,5 @@ type UserService interface {
 	AdminDeleteUser(ctx context.Context, id string) error
 	Logout(ctx context.Context, refreshToken string) error
 	ValidateToken(tokenString string) (string, error) // Returns UserID if valid
+	RegisterDeviceToken(ctx context.Context, userID, deviceToken, platform string) error
 }
