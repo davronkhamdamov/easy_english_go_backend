@@ -12,12 +12,17 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"easy/internal/audit"
+	"easy/internal/notification"
+	"easy/internal/practice"
 	"easy/internal/user"
+	"easy/pkg/database"
 )
 
 // ContextKey is a custom type for context keys to prevent key collisions.
@@ -88,11 +93,64 @@ func NewRouter(cfg *Config, logger *slog.Logger) *Router {
 
 // SetupRoutes registers system routes and wraps the router in middleware stack.
 func (r *Router) SetupRoutes() http.Handler {
-	// Initialize User Domain Service & Handlers with MemoryRepository & Bcrypt
-	userRepo := user.NewMemoryRepository()
+	// Try PostgreSQL production database initialization
+	pgCfg := database.DefaultPostgresConfig()
+	if host := os.Getenv("POSTGRES_HOST"); host != "" {
+		pgCfg.Host = host
+	} else {
+		pgCfg.Host = "127.0.0.1"
+	}
+	if portStr := os.Getenv("POSTGRES_PORT"); portStr != "" {
+		if p, err := strconv.Atoi(portStr); err == nil {
+			pgCfg.Port = p
+		}
+	} else {
+		pgCfg.Port = 5435
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	var userRepo user.UserRepository
+	pgDB, err := database.NewPostgresDB(ctx, pgCfg)
+	if err == nil {
+		pgRepo := user.NewPostgresRepository(pgDB.DB())
+		if initErr := pgRepo.InitSchema(ctx); initErr == nil {
+			userRepo = pgRepo
+			slog.Info("PostgreSQL production database connected and user schema initialized successfully")
+		} else {
+			slog.Warn("PostgreSQL schema init failed, falling back to MemoryRepository", slog.String("error", initErr.Error()))
+			userRepo = user.NewMemoryRepository()
+		}
+	} else {
+		slog.Warn("PostgreSQL connection failed, falling back to MemoryRepository", slog.String("error", err.Error()))
+		userRepo = user.NewMemoryRepository()
+	}
+
 	userService := user.NewUserService(userRepo, user.DefaultServiceConfig(r.Config.JWTSecret))
 	r.UserHandler = user.NewUserHandler(userService)
 	r.UserHandler.RegisterRoutes(r.Mux)
+
+	// Initialize Practice Content Domain Service & Handlers
+	practiceRepo := practice.NewMemoryRepository()
+	practiceService := practice.NewPracticeService(practiceRepo)
+	practiceHandler := practice.NewHandler(practiceService)
+	practiceHandler.RegisterRoutes(r.Mux)
+
+	// Initialize Audit Log Domain Service & Handlers
+	auditRepo := audit.NewMemoryRepository()
+	auditService := audit.NewAuditService(auditRepo)
+	auditHandler := audit.NewHandler(auditService)
+	auditHandler.RegisterRoutes(r.Mux)
+
+	// Initialize Notification Domain Service & Handlers
+	notifRepo := notification.NewMemoryRepository()
+	redisClient := notification.NewMemoryRedisClient()
+	queueCfg := notification.DefaultQueueConfig()
+	queueWorker := notification.NewQueueWorker(redisClient, queueCfg)
+	notifService := notification.NewNotificationService(notifRepo, queueWorker, nil, nil)
+	notifHandler := notification.NewHandler(notifService, queueWorker)
+	notifHandler.RegisterRoutes(r.Mux)
 
 	// Public Endpoints
 	r.Mux.HandleFunc("GET /health", r.handleHealthCheck)
@@ -110,10 +168,6 @@ func (r *Router) SetupRoutes() http.Handler {
 	r.Mux.HandleFunc("GET /api/v1/mock_exam/history", r.handleGetMockExamHistory)
 
 	r.Mux.HandleFunc("POST /api/v1/auth/apple", r.handleAppleAuth)
-	r.Mux.HandleFunc("POST /api/v1/notifications/push", r.handlePushNotification)
-	r.Mux.HandleFunc("POST /api/v1/notifications/devices", r.handleRegisterDeviceToken)
-	r.Mux.HandleFunc("GET /api/v1/queue/stats", r.handleQueueStats)
-	r.Mux.HandleFunc("GET /api/v1/users", r.handleGetUsers)
 
 	// 5 New Core Architecture Engine Routes (proxy to Django DRF backend)
 	r.Mux.HandleFunc("GET /api/v1/content/", r.handleProxyContentEngine)

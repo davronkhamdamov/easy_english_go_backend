@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 )
 
 // EmailProvider defines the interface for third-party email delivery services (SendGrid, AWS SES, Resend).

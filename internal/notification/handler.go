@@ -23,15 +23,17 @@ func NewHandler(service Service, queue *QueueWorker) *Handler {
 
 // RegisterRoutes registers HTTP endpoints with a standard net/http ServeMux or router.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/notifications", h.HandleListAllNotifications)
 	mux.HandleFunc("POST /api/v1/notifications/email", h.HandleSendEmail)
 	mux.HandleFunc("POST /api/v1/notifications/push", h.HandleSendPush)
 	mux.HandleFunc("POST /api/v1/notifications/devices", h.HandleRegisterDeviceToken)
-	mux.HandleFunc("GET /api/v1/notifications/devices/", h.HandleGetUserDeviceTokens)
+	mux.HandleFunc("GET /api/v1/notifications/devices/{id}", h.HandleGetUserDeviceTokens)
 	mux.HandleFunc("POST /api/v1/notifications", h.HandleCreateNotification)
-	mux.HandleFunc("GET /api/v1/notifications/", h.HandleGetNotificationOrUser)
-	mux.HandleFunc("POST /api/v1/notifications/", h.HandleCancelNotification)
-	mux.HandleFunc("GET /api/v1/queue/tasks/", h.HandleGetJobTask)
+	mux.HandleFunc("GET /api/v1/notifications/{id}", h.HandleGetNotificationOrUser)
+	mux.HandleFunc("POST /api/v1/notifications/{id}/cancel", h.HandleCancelNotification)
+	mux.HandleFunc("GET /api/v1/queue/tasks/{id}", h.HandleGetJobTask)
 	mux.HandleFunc("GET /api/v1/queue/stats", h.HandleGetQueueStats)
+	mux.HandleFunc("POST /api/v1/queue/dlq/retry", h.HandleRetryDLQTask)
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
@@ -268,5 +270,54 @@ func (h *Handler) HandleGetQueueStats(w http.ResponseWriter, r *http.Request) {
 		"active_queue_len":    active,
 		"scheduled_queue_len": scheduled,
 		"dlq_len":             dlq,
+	})
+}
+
+// HandleListAllNotifications handles GET /api/v1/notifications.
+func (h *Handler) HandleListAllNotifications(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+
+	notifs, err := h.service.ListAllNotifications(r.Context(), limit, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"notifications": notifs,
+		"count":         len(notifs),
+	})
+}
+
+// HandleRetryDLQTask handles POST /api/v1/queue/dlq/retry.
+func (h *Handler) HandleRetryDLQTask(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.TaskID == "" {
+		writeError(w, http.StatusBadRequest, "task_id is required")
+		return
+	}
+
+	notif, err := h.service.RetryDLQTask(r.Context(), req.TaskID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message":      "DLQ task replayed successfully",
+		"notification": notif,
 	})
 }

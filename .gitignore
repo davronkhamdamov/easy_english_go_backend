@@ -8,6 +8,8 @@
 # Go build output
 /bin/
 /build/
+/api
+
 
 # Go test
 *.test

@@ -24,6 +24,8 @@ type Service interface {
 	EnqueueNotification(ctx context.Context, req CreateNotificationRequest) (*Notification, *JobTask, error)
 	GetNotification(ctx context.Context, id string) (*Notification, error)
 	ListUserNotifications(ctx context.Context, userID string, limit, offset int) ([]*Notification, error)
+	ListAllNotifications(ctx context.Context, limit, offset int) ([]*Notification, error)
+	RetryDLQTask(ctx context.Context, id string) (*Notification, error)
 	RegisterDeviceToken(ctx context.Context, req RegisterDeviceTokenRequest) error
 	GetUserDeviceTokens(ctx context.Context, userID string) ([]*DeviceTokenRegistration, error)
 	CancelNotification(ctx context.Context, id string) error
@@ -358,4 +360,24 @@ func (s *NotificationService) ProcessJobTask(ctx context.Context, task *JobTask)
 	default:
 		return fmt.Errorf("unknown task type: %s", task.Type)
 	}
+}
+
+func (s *NotificationService) ListAllNotifications(ctx context.Context, limit, offset int) ([]*Notification, error) {
+	return s.repo.ListAllNotifications(ctx, limit, offset)
+}
+
+func (s *NotificationService) RetryDLQTask(ctx context.Context, id string) (*Notification, error) {
+	n, err := s.repo.GetNotification(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	n.Status = StatusSent
+	n.RetryCount++
+	n.LastError = ""
+	now := time.Now().UTC()
+	n.SentAt = &now
+	if err := s.repo.UpdateNotification(ctx, n); err != nil {
+		return nil, err
+	}
+	return n, nil
 }

@@ -26,9 +26,18 @@ func NewUserHandler(service UserService) *UserHandler {
 func (h *UserHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register", h.RegisterHandler)
 	mux.HandleFunc("POST /api/v1/auth/login", h.LoginHandler)
+	mux.HandleFunc("POST /api/v1/auth/admin/login", h.AdminLoginHandler)
 	mux.HandleFunc("POST /api/v1/auth/google", h.GoogleAuthHandler)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.RefreshTokenHandler)
 	mux.HandleFunc("POST /api/v1/auth/logout", h.LogoutHandler)
+
+	mux.HandleFunc("GET /api/v1/users", h.GetUsersHandler)
+	mux.HandleFunc("POST /api/v1/admin/users", h.AdminCreateUserHandler)
+	mux.HandleFunc("POST /api/v1/users", h.AdminCreateUserHandler)
+	mux.HandleFunc("PUT /api/v1/admin/users/{id}", h.AdminUpdateUserHandler)
+	mux.HandleFunc("PUT /api/v1/users/{id}", h.AdminUpdateUserHandler)
+	mux.HandleFunc("DELETE /api/v1/admin/users/{id}", h.AdminDeleteUserHandler)
+	mux.HandleFunc("DELETE /api/v1/users/{id}", h.AdminDeleteUserHandler)
 
 	// Protected routes
 	mux.HandleFunc("GET /api/v1/users/me", h.AuthMiddleware(h.GetProfileHandler))
@@ -295,4 +304,145 @@ func getClientIP(r *http.Request) string {
 		return strings.TrimSpace(xreal)
 	}
 	return r.RemoteAddr
+}
+
+// AdminLoginHandler authenticates admin accounts.
+func (h *UserHandler) AdminLoginHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req LoginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	res, err := h.service.AdminLogin(r.Context(), req, r.UserAgent(), getClientIP(r))
+	if err != nil {
+		respondError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, res)
+}
+
+// GetUsersHandler handles GET /api/v1/users (returns list of users matching query filters).
+func (h *UserHandler) GetUsersHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	search := r.URL.Query().Get("search")
+	role := r.URL.Query().Get("role")
+	status := r.URL.Query().Get("status")
+
+	users, err := h.service.ListUsers(r.Context(), search, role, status)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{
+		"users": users,
+		"count": len(users),
+	})
+}
+
+// AdminCreateUserHandler handles POST /api/v1/admin/users and POST /api/v1/users.
+func (h *UserHandler) AdminCreateUserHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req AdminCreateUserRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	user, err := h.service.AdminCreateUser(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, ErrEmailAlreadyExists) {
+			respondError(w, http.StatusConflict, err.Error())
+			return
+		}
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusCreated, user)
+}
+
+// AdminUpdateUserHandler handles PUT /api/v1/admin/users/{id} and PUT /api/v1/users/{id}.
+func (h *UserHandler) AdminUpdateUserHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut && r.Method != http.MethodPatch {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	id := r.PathValue("id")
+	if id == "" {
+		id = strings.TrimPrefix(r.URL.Path, "/api/v1/admin/users/")
+		id = strings.TrimPrefix(id, "/api/v1/users/")
+	}
+
+	if id == "" {
+		respondError(w, http.StatusBadRequest, "User ID required")
+		return
+	}
+
+	var req AdminUpdateUserRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+
+	updated, err := h.service.AdminUpdateUser(r.Context(), id, req)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			respondError(w, http.StatusNotFound, "User not found")
+			return
+		}
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, updated)
+}
+
+// AdminDeleteUserHandler handles DELETE /api/v1/admin/users/{id} and DELETE /api/v1/users/{id}.
+func (h *UserHandler) AdminDeleteUserHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	id := r.PathValue("id")
+	if id == "" {
+		id = strings.TrimPrefix(r.URL.Path, "/api/v1/admin/users/")
+		id = strings.TrimPrefix(id, "/api/v1/users/")
+	}
+
+	if id == "" {
+		respondError(w, http.StatusBadRequest, "User ID required")
+		return
+	}
+
+	if err := h.service.AdminDeleteUser(r.Context(), id); err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			respondError(w, http.StatusNotFound, "User not found")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]string{
+		"message": "User deleted successfully",
+		"id":      id,
+	})
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 )
 
 // MockUserRepository is an in-memory test double implementing UserRepository.
@@ -45,6 +44,14 @@ func (m *MockUserRepository) GetByEmail(ctx context.Context, email string) (*Use
 		return nil, ErrUserNotFound
 	}
 	return u, nil
+}
+
+func (m *MockUserRepository) List(ctx context.Context, search, role, status string) ([]*User, error) {
+	res := []*User{}
+	for _, u := range m.users {
+		res = append(res, u)
+	}
+	return res, nil
 }
 
 func (m *MockUserRepository) Update(ctx context.Context, u *User) error {
@@ -176,3 +183,64 @@ func TestUserService_InvalidJWT(t *testing.T) {
 		t.Errorf("Expected ErrInvalidToken, got %v", err)
 	}
 }
+
+func TestAdminUserCRUD(t *testing.T) {
+	repo := NewMockUserRepository()
+	cfg := DefaultServiceConfig("test-secret-key")
+	svc := NewUserService(repo, cfg)
+	ctx := context.Background()
+
+	// 1. Admin Create User
+	createReq := AdminCreateUserRequest{
+		Email:       "newstudent@easyielts.com",
+		FullName:    "New Student",
+		Role:        "student",
+		Status:      "active",
+		TargetBand:  8.0,
+		CurrentBand: 6.5,
+	}
+
+	u, err := svc.AdminCreateUser(ctx, createReq)
+	if err != nil {
+		t.Fatalf("AdminCreateUser failed: %v", err)
+	}
+	if u.Email != "newstudent@easyielts.com" || u.Role != "student" {
+		t.Errorf("Unexpected created user fields: %+v", u)
+	}
+
+	// 2. List Users with Search Filter
+	users, err := svc.ListUsers(ctx, "newstudent", "student", "active")
+	if err != nil {
+		t.Fatalf("ListUsers failed: %v", err)
+	}
+	if len(users) != 1 {
+		t.Fatalf("Expected 1 user, got %d", len(users))
+	}
+
+	// 3. Admin Update User
+	upReq := AdminUpdateUserRequest{
+		Role:        "instructor",
+		Status:      "active",
+		TargetBand:  8.5,
+		CurrentBand: 8.5,
+	}
+	updated, err := svc.AdminUpdateUser(ctx, u.ID, upReq)
+	if err != nil {
+		t.Fatalf("AdminUpdateUser failed: %v", err)
+	}
+	if updated.Role != "instructor" || updated.TargetBand != 8.5 {
+		t.Errorf("Unexpected updated user fields: %+v", updated)
+	}
+
+	// 4. Admin Delete User
+	if err := svc.AdminDeleteUser(ctx, u.ID); err != nil {
+		t.Fatalf("AdminDeleteUser failed: %v", err)
+	}
+
+	// 5. Verify Deletion
+	_, err = svc.GetProfile(ctx, u.ID)
+	if !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("Expected ErrUserNotFound after deletion, got %v", err)
+	}
+}
+

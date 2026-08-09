@@ -453,3 +453,142 @@ func generateUUID() string {
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
+
+// ListUsers returns all users matching optional search, role, and status query filters.
+func (s *UserServiceImpl) ListUsers(ctx context.Context, search, role, status string) ([]*UserResponse, error) {
+	users, err := s.repo.List(ctx, search, role, status)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]*UserResponse, 0, len(users))
+	for _, u := range users {
+		res = append(res, u.ToResponse())
+	}
+	return res, nil
+}
+
+// AdminLogin authenticates admin credentials and checks for admin role privileges.
+func (s *UserServiceImpl) AdminLogin(ctx context.Context, req LoginRequest, userAgent, clientIP string) (*AuthResponse, error) {
+	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+	if req.Email == "" || req.Password == "" {
+		return nil, errors.New("email and password are required")
+	}
+
+	u, err := s.repo.GetByEmail(ctx, req.Email)
+	if err != nil {
+		return nil, ErrInvalidCredentials
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)); err != nil {
+		return nil, ErrInvalidCredentials
+	}
+
+	if u.Role != "admin" {
+		return nil, errors.New("admin privileges required")
+	}
+
+	u.LastLoginAt = time.Now().UTC()
+	_ = s.repo.Update(ctx, u)
+
+	return s.createAuthResponse(ctx, u, userAgent, clientIP)
+}
+
+// AdminCreateUser creates a new user account with specified role and band scores.
+func (s *UserServiceImpl) AdminCreateUser(ctx context.Context, req AdminCreateUserRequest) (*UserResponse, error) {
+	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+	req.FullName = strings.TrimSpace(req.FullName)
+
+	if req.Email == "" || req.FullName == "" {
+		return nil, errors.New("email and full_name are required")
+	}
+
+	if _, err := s.repo.GetByEmail(ctx, req.Email); err == nil {
+		return nil, ErrEmailAlreadyExists
+	}
+
+	password := req.Password
+	if password == "" {
+		password = "password123"
+	}
+	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	now := time.Now().UTC()
+	role := req.Role
+	if role == "" {
+		role = "student"
+	}
+	status := req.Status
+	if status == "" {
+		status = "active"
+	}
+
+	newUser := &User{
+		ID:           fmt.Sprintf("usr_%s_%d", role, time.Now().UnixNano()%10000),
+		Email:        req.Email,
+		PasswordHash: string(hashedBytes),
+		FullName:     req.FullName,
+		AvatarURL:    req.AvatarURL,
+		Role:         role,
+		Status:       status,
+		TargetBand:   req.TargetBand,
+		CurrentBand:  req.CurrentBand,
+		IsActive:     status != "suspended",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+		LastLoginAt:  now,
+	}
+
+	if err := s.repo.Create(ctx, newUser); err != nil {
+		return nil, err
+	}
+
+	return newUser.ToResponse(), nil
+}
+
+// AdminUpdateUser updates user role, status, name, email, or band scores.
+func (s *UserServiceImpl) AdminUpdateUser(ctx context.Context, id string, req AdminUpdateUserRequest) (*UserResponse, error) {
+	u, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, ErrUserNotFound
+	}
+
+	if req.FullName != "" {
+		u.FullName = req.FullName
+	}
+	if req.Email != "" {
+		u.Email = req.Email
+	}
+	if req.Role != "" {
+		u.Role = req.Role
+	}
+	if req.Status != "" {
+		u.Status = req.Status
+		u.IsActive = req.Status != "suspended"
+	}
+	if req.IsActive != nil {
+		u.IsActive = *req.IsActive
+	}
+	if req.TargetBand > 0 {
+		u.TargetBand = req.TargetBand
+	}
+	if req.CurrentBand > 0 {
+		u.CurrentBand = req.CurrentBand
+	}
+	if req.AvatarURL != "" {
+		u.AvatarURL = req.AvatarURL
+	}
+
+	if err := s.repo.Update(ctx, u); err != nil {
+		return nil, err
+	}
+
+	return u.ToResponse(), nil
+}
+
+// AdminDeleteUser removes a user by ID.
+func (s *UserServiceImpl) AdminDeleteUser(ctx context.Context, id string) error {
+	return s.repo.Delete(ctx, id)
+}
