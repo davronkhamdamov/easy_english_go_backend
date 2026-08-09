@@ -40,11 +40,11 @@ func DefaultAPNsConfig() APNsConfig {
 	}
 	topic := os.Getenv("APNS_TOPIC")
 	if topic == "" {
-		topic = "com.easyenglish.app"
+		topic = "uz.cordialsoft.easyenglish"
 	}
 	keyPath := os.Getenv("APNS_KEY_PATH")
 	if keyPath == "" {
-		keyPath = "/app/AuthKey_893SL4893B.p8"
+		keyPath = "AuthKey_893SL4893B.p8"
 	}
 	prod := os.Getenv("ENV") == "production"
 

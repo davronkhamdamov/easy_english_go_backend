@@ -239,6 +239,65 @@ func (s *UserServiceImpl) GoogleLogin(ctx context.Context, idToken, userAgent, c
 	return s.createAuthResponse(ctx, u, userAgent, clientIP)
 }
 
+// AppleLogin authenticates a user using Sign in with Apple identity tokens.
+func (s *UserServiceImpl) AppleLogin(ctx context.Context, identityToken, fullName, userAgent, clientIP string) (*AuthResponse, error) {
+	if identityToken == "" {
+		return nil, errors.New("identity_token parameter is required")
+	}
+
+	email := ""
+	sub := ""
+
+	parts := strings.Split(identityToken, ".")
+	if len(parts) == 3 {
+		if payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+			var payload struct {
+				Email string `json:"email"`
+				Sub   string `json:"sub"`
+			}
+			if err := json.Unmarshal(payloadBytes, &payload); err == nil {
+				email = payload.Email
+				sub = payload.Sub
+			}
+		}
+	}
+
+	email = strings.TrimSpace(strings.ToLower(email))
+	if email == "" && sub == "" {
+		return nil, errors.New("invalid or unparseable Apple identity token")
+	}
+	if email == "" {
+		email = sub + "@privaterelay.appleid.com"
+	}
+
+	u, err := s.repo.GetByEmail(ctx, email)
+	if err != nil {
+		if fullName == "" {
+			fullName = strings.Split(email, "@")[0]
+		}
+		now := time.Now()
+		u = &User{
+			ID:           fmt.Sprintf("usr_%x", sha256.Sum256([]byte("apple:"+sub)))[:16],
+			Email:        email,
+			PasswordHash: "",
+			FullName:     fullName,
+			Role:         "student",
+			IsActive:     true,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		if err := s.repo.Create(ctx, u); err != nil {
+			return nil, fmt.Errorf("failed to create user from Apple account: %w", err)
+		}
+	} else {
+		if !u.IsActive {
+			return nil, errors.New("user account is deactivated")
+		}
+	}
+
+	return s.createAuthResponse(ctx, u, userAgent, clientIP)
+}
+
 // RefreshToken validates a refresh token and generates a fresh JWT access token.
 func (s *UserServiceImpl) RefreshToken(ctx context.Context, refreshToken string) (*AuthResponse, error) {
 	if refreshToken == "" {

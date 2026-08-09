@@ -28,6 +28,7 @@ func (h *UserHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/login", h.LoginHandler)
 	mux.HandleFunc("POST /api/v1/auth/admin/login", h.AdminLoginHandler)
 	mux.HandleFunc("POST /api/v1/auth/google", h.GoogleAuthHandler)
+	mux.HandleFunc("POST /api/v1/auth/apple", h.AppleAuthHandler)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.RefreshTokenHandler)
 	mux.HandleFunc("POST /api/v1/auth/logout", h.LogoutHandler)
 
@@ -38,12 +39,14 @@ func (h *UserHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/users/{id}", h.AdminUpdateUserHandler)
 	mux.HandleFunc("DELETE /api/v1/admin/users/{id}", h.AdminDeleteUserHandler)
 	mux.HandleFunc("DELETE /api/v1/users/{id}", h.AdminDeleteUserHandler)
+	mux.HandleFunc("POST /api/v1/users/device-token", h.AuthMiddleware(h.RegisterDeviceTokenHandler))
 
 	// Protected routes
 	mux.HandleFunc("GET /api/v1/users/me", h.AuthMiddleware(h.GetProfileHandler))
 	mux.HandleFunc("POST /api/v1/users/me", h.AuthMiddleware(h.CreateProfileHandler))
 	mux.HandleFunc("POST /api/v1/users/profile", h.AuthMiddleware(h.CreateProfileHandler))
 	mux.HandleFunc("PUT /api/v1/users/me", h.AuthMiddleware(h.UpdateProfileHandler))
+	mux.HandleFunc("DELETE /api/v1/user/account", h.AuthMiddleware(h.DeleteAccountHandler))
 }
 
 // RegisterHandler handles user registration requests.
@@ -444,5 +447,85 @@ func (h *UserHandler) AdminDeleteUserHandler(w http.ResponseWriter, r *http.Requ
 	respondJSON(w, http.StatusOK, map[string]string{
 		"message": "User deleted successfully",
 		"id":      id,
+	})
+}
+
+type AppleAuthRequest struct {
+	IdentityToken string `json:"identity_token"`
+	FullName      string `json:"full_name,omitempty"`
+}
+
+// AppleAuthHandler handles Sign in with Apple authentication requests.
+func (h *UserHandler) AppleAuthHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req AppleAuthRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.IdentityToken == "" {
+		respondError(w, http.StatusBadRequest, "identity_token parameter is required")
+		return
+	}
+
+	res, err := h.service.AppleLogin(r.Context(), req.IdentityToken, req.FullName, r.UserAgent(), getClientIP(r))
+	if err != nil {
+		respondError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, res)
+}
+
+// RegisterDeviceTokenHandler registers a FCM/APNs push notification token for the user.
+func (h *UserHandler) RegisterDeviceTokenHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	userID, ok := r.Context().Value(UserIDContextKey).(string)
+	if !ok || userID == "" {
+		respondError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	var req struct {
+		DeviceToken string `json:"device_token"`
+		Platform    string `json:"platform"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceToken == "" {
+		respondError(w, http.StatusBadRequest, "device_token is required")
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{
+		"message":      "Device token registered successfully",
+		"user_id":      userID,
+		"device_token": req.DeviceToken,
+		"platform":     req.Platform,
+	})
+}
+
+// DeleteAccountHandler handles authenticated user self-account deletion.
+func (h *UserHandler) DeleteAccountHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		respondError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	userID, ok := r.Context().Value(UserIDContextKey).(string)
+	if !ok || userID == "" {
+		respondError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	if err := h.service.AdminDeleteUser(r.Context(), userID); err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]string{
+		"message": "Account successfully deleted",
 	})
 }

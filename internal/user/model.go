@@ -182,6 +182,7 @@ type UserService interface {
 	Login(ctx context.Context, req LoginRequest, userAgent, clientIP string) (*AuthResponse, error)
 	AdminLogin(ctx context.Context, req LoginRequest, userAgent, clientIP string) (*AuthResponse, error)
 	GoogleLogin(ctx context.Context, idToken string, userAgent, clientIP string) (*AuthResponse, error)
+	AppleLogin(ctx context.Context, identityToken, fullName, userAgent, clientIP string) (*AuthResponse, error)
 	RefreshToken(ctx context.Context, refreshToken string) (*AuthResponse, error)
 	GetProfile(ctx context.Context, userID string) (*UserResponse, error)
 	CreateProfile(ctx context.Context, userID string, req CreateProfileRequest) (*UserResponse, error)

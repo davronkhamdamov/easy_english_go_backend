@@ -9,88 +9,19 @@ import (
 
 // MemoryRepository implements Repository interface in memory.
 type MemoryRepository struct {
-	mu    sync.RWMutex
-	items map[string]*PracticeContent
+	mu              sync.RWMutex
+	items           map[string]*PracticeContent
+	grammarTopics   []GrammarTopicDTO
+	grammarMistakes []GrammarMistakeDTO
+	mockExamResults []MockExamResultDTO
 }
 
 func NewMemoryRepository() *MemoryRepository {
-	repo := &MemoryRepository{
-		items: make(map[string]*PracticeContent),
-	}
-	repo.seedInitialData()
-	return repo
-}
-
-func (m *MemoryRepository) seedInitialData() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	now := time.Now().UTC()
-	seeds := []*PracticeContent{
-		{
-			ID:             "prc_spk_001",
-			Title:          "Speaking Part 2: Describe a memorable journey",
-			Module:         "speaking",
-			Difficulty:     "band_7_plus",
-			QuestionPrompt: "Describe a memorable journey you took by car or train. You should say where you went, who was with you, and explain why it was memorable.",
-			SampleAnswer:   "I would like to talk about an unforgettable road trip across the scenic mountain passes...",
-			AudioURL:       "https://example.com/audio/speaking_journey_cuecard.mp3",
-			DurationMins:   2,
-			CreatedAt:      now.Add(-30 * 24 * time.Hour),
-			UpdatedAt:      now,
-		},
-		{
-			ID:             "prc_wrt_002",
-			Title:          "Task 2 Essay: Artificial Intelligence in Education",
-			Module:         "writing",
-			Difficulty:     "band_7_plus",
-			QuestionPrompt: "Some people believe that AI tutor engines will replace human teachers in schools. To what extent do you agree or disagree?",
-			SampleAnswer:   "While automated grading systems provide immediate feedback, human educators provide emotional support and tailored mentorship...",
-			WordCount:      340,
-			DurationMins:   40,
-			CreatedAt:      now.Add(-25 * 24 * time.Hour),
-			UpdatedAt:      now,
-		},
-		{
-			ID:             "prc_rdg_003",
-			Title:          "Academic Reading Mock Paper: Renewable Energy Innovations",
-			Module:         "reading",
-			Difficulty:     "medium",
-			QuestionPrompt: "Passage 1: Breakthroughs in offshore wind turbine technology and grid storage capacity in the 21st century.",
-			SampleAnswer:   "1. True; 2. False; 3. Not Given; 4. Grid Stability; 5. Kinetic Conversions",
-			WordCount:      1200,
-			DurationMins:   20,
-			CreatedAt:      now.Add(-15 * 24 * time.Hour),
-			UpdatedAt:      now,
-		},
-		{
-			ID:             "prc_grm_004",
-			Title:          "Grammar Master: Inversion in Conditionals (Had I known...)",
-			Module:         "grammar",
-			Difficulty:     "hard",
-			QuestionPrompt: "Rewrite sentence using inverted structure: 'If the team had analyzed the data thoroughly, they would have prevented errors.'",
-			SampleAnswer:   "Had the team analyzed the data thoroughly, they would have prevented errors.",
-			WordCount:      50,
-			DurationMins:   5,
-			CreatedAt:      now.Add(-10 * 24 * time.Hour),
-			UpdatedAt:      now,
-		},
-		{
-			ID:             "prc_plc_005",
-			Title:          "Diagnostic Placement Scoring: Vocabulary & Syntax Battery",
-			Module:         "placement",
-			Difficulty:     "medium",
-			QuestionPrompt: "Select the most precise academic synonym for 'subsequent': A) Previous B) Following C) Concurrent D) Intermittent",
-			SampleAnswer:   "B) Following",
-			WordCount:      20,
-			DurationMins:   10,
-			CreatedAt:      now.Add(-5 * 24 * time.Hour),
-			UpdatedAt:      now,
-		},
-	}
-
-	for _, item := range seeds {
-		m.items[item.ID] = item
+	return &MemoryRepository{
+		items:           make(map[string]*PracticeContent),
+		grammarTopics:   make([]GrammarTopicDTO, 0),
+		grammarMistakes: make([]GrammarMistakeDTO, 0),
+		mockExamResults: make([]MockExamResultDTO, 0),
 	}
 }
 
@@ -163,5 +94,50 @@ func (m *MemoryRepository) Delete(ctx context.Context, id string) error {
 		return ErrContentNotFound
 	}
 	delete(m.items, id)
+	return nil
+}
+
+func (m *MemoryRepository) GetGrammarTopics(ctx context.Context) ([]GrammarTopicDTO, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	res := make([]GrammarTopicDTO, len(m.grammarTopics))
+	copy(res, m.grammarTopics)
+	return res, nil
+}
+
+func (m *MemoryRepository) AddGrammarTopic(ctx context.Context, topic GrammarTopicDTO) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.grammarTopics = append(m.grammarTopics, topic)
+	return nil
+}
+
+func (m *MemoryRepository) GetGrammarMistakes(ctx context.Context) ([]GrammarMistakeDTO, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	res := make([]GrammarMistakeDTO, len(m.grammarMistakes))
+	copy(res, m.grammarMistakes)
+	return res, nil
+}
+
+func (m *MemoryRepository) AddGrammarMistake(ctx context.Context, mistake GrammarMistakeDTO) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.grammarMistakes = append(m.grammarMistakes, mistake)
+	return nil
+}
+
+func (m *MemoryRepository) GetMockExamHistory(ctx context.Context) ([]MockExamResultDTO, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	res := make([]MockExamResultDTO, len(m.mockExamResults))
+	copy(res, m.mockExamResults)
+	return res, nil
+}
+
+func (m *MemoryRepository) AddMockExamResult(ctx context.Context, res MockExamResultDTO) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mockExamResults = append(m.mockExamResults, res)
 	return nil
 }
