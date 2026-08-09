@@ -118,10 +118,12 @@ type UserResponse struct {
 	Status      string    `json:"status"`
 	TargetBand  float64   `json:"target_band,omitempty"`
 	CurrentBand float64   `json:"current_band,omitempty"`
-	IsActive    bool      `json:"is_active"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	LastLoginAt time.Time `json:"last_login_at,omitempty"`
+	DeviceTokens     []string  `json:"device_tokens,omitempty"`
+	DeviceTokenCount int       `json:"device_token_count"`
+	IsActive         bool      `json:"is_active"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	LastLoginAt      time.Time `json:"last_login_at,omitempty"`
 }
 
 // ToResponse maps a domain User to safe UserResponse DTO.

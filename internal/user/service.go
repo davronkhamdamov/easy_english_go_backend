@@ -619,7 +619,21 @@ func (s *UserServiceImpl) ListUsers(ctx context.Context, search, role, status st
 	}
 	res := make([]*UserResponse, 0, len(users))
 	for _, u := range users {
-		res = append(res, u.ToResponse())
+		resp := u.ToResponse()
+		if s.notifService != nil {
+			tokens, err := s.notifService.GetUserDeviceTokens(ctx, u.ID)
+			if err == nil && len(tokens) > 0 {
+				dtList := make([]string, 0, len(tokens))
+				for _, t := range tokens {
+					if t.DeviceToken != "" {
+						dtList = append(dtList, t.DeviceToken)
+					}
+				}
+				resp.DeviceTokens = dtList
+				resp.DeviceTokenCount = len(dtList)
+			}
+		}
+		res = append(res, resp)
 	}
 	return res, nil
 }

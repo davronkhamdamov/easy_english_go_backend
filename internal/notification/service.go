@@ -140,8 +140,16 @@ func (s *NotificationService) EnqueueEmail(ctx context.Context, req SendEmailReq
 
 // EnqueuePush prepares and enqueues a push notification job task.
 func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushRequest) (*Notification, *JobTask, error) {
-	if req.DeviceToken == "" {
-		return nil, nil, errors.New("device_token is required for push notification")
+	deviceToken := req.DeviceToken
+	if deviceToken == "" {
+		if req.UserID == "" {
+			return nil, nil, errors.New("either user_id or device_token is required for push notification")
+		}
+		tokens, err := s.repo.GetUserDeviceTokens(ctx, req.UserID)
+		if err != nil || len(tokens) == 0 {
+			return nil, nil, fmt.Errorf("no registered device tokens found for user %s", req.UserID)
+		}
+		deviceToken = tokens[0].DeviceToken
 	}
 
 	pushPayload := PushPayload{
@@ -150,7 +158,7 @@ func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushReque
 		ImageURL:    req.ImageURL,
 		ActionURL:   req.ActionURL,
 		Data:        req.Data,
-		DeviceToken: req.DeviceToken,
+		DeviceToken: deviceToken,
 	}
 
 	payloadBytes, err := json.Marshal(pushPayload)
@@ -167,7 +175,7 @@ func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushReque
 		Status:      StatusQueued,
 		Title:       req.Title,
 		Body:        req.Body,
-		Recipient:   req.DeviceToken,
+		Recipient:   deviceToken,
 		Payload:     payloadBytes,
 		MaxRetries:  3,
 		CreatedAt:   now,
