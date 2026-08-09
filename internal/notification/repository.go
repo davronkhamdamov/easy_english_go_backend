@@ -228,11 +228,6 @@ CREATE TABLE IF NOT EXISTS notification_job_tasks (
     execute_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-
-ALTER TABLE notifications ADD COLUMN IF NOT EXISTS type VARCHAR(50) NOT NULL DEFAULT 'push';
-ALTER TABLE notifications ADD COLUMN IF NOT EXISTS title VARCHAR(255) NOT NULL DEFAULT '';
-ALTER TABLE notifications ADD COLUMN IF NOT EXISTS body TEXT NOT NULL DEFAULT '';
-ALTER TABLE notifications ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
 `
 
 // PostgresRepository implements Repository using PostgreSQL database connection.
@@ -247,8 +242,23 @@ func NewPostgresRepository(db *sql.DB) *PostgresRepository {
 
 // InitSchema initializes database tables, indexes, and schema migrations for notification domain.
 func (p *PostgresRepository) InitSchema(ctx context.Context) error {
-	_, err := p.db.ExecContext(ctx, NotificationSchemaDDL)
-	return err
+	if _, err := p.db.ExecContext(ctx, NotificationSchemaDDL); err != nil {
+		return err
+	}
+	migrations := []string{
+		"ALTER TABLE notifications ADD COLUMN IF NOT EXISTS type VARCHAR(50) NOT NULL DEFAULT 'push'",
+		"ALTER TABLE notifications ADD COLUMN IF NOT EXISTS title VARCHAR(255) NOT NULL DEFAULT ''",
+		"ALTER TABLE notifications ADD COLUMN IF NOT EXISTS body TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE notifications ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT ''",
+		"DO $$ BEGIN ALTER TABLE notifications ALTER COLUMN channel DROP NOT NULL; EXCEPTION WHEN undefined_column THEN END $$;",
+		"DO $$ BEGIN ALTER TABLE notifications ALTER COLUMN subject DROP NOT NULL; EXCEPTION WHEN undefined_column THEN END $$;",
+		"DO $$ BEGIN ALTER TABLE notifications ALTER COLUMN content DROP NOT NULL; EXCEPTION WHEN undefined_column THEN END $$;",
+		"DO $$ BEGIN ALTER TABLE notifications ALTER COLUMN error_message DROP NOT NULL; EXCEPTION WHEN undefined_column THEN END $$;",
+	}
+	for _, m := range migrations {
+		_, _ = p.db.ExecContext(ctx, m)
+	}
+	return nil
 }
 
 func (p *PostgresRepository) SaveDeviceToken(ctx context.Context, reg *DeviceTokenRegistration) error {
