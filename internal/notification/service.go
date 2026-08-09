@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -374,12 +375,21 @@ func (s *NotificationService) ProcessJobTask(ctx context.Context, task *JobTask)
 	case TaskTypePush:
 		var push PushPayload
 		if err := json.Unmarshal(task.Payload, &push); err != nil {
+			slog.Error("Failed to unmarshal push task payload", slog.String("task_id", task.ID), slog.String("error", err.Error()))
 			return fmt.Errorf("failed to unmarshal push payload: %w", err)
 		}
 		if s.pushProvider == nil {
-			return errors.New("no push provider configured")
+			err := errors.New("no push provider configured (fcmProvider is nil - check firebase service account key path)")
+			slog.Error("Push notification delivery failed", slog.String("task_id", task.ID), slog.String("error", err.Error()))
+			return err
 		}
-		return s.pushProvider.SendPush(ctx, &push)
+		err := s.pushProvider.SendPush(ctx, &push)
+		if err != nil {
+			slog.Error("FCM SendPush failed", slog.String("task_id", task.ID), slog.String("device_token", push.DeviceToken), slog.String("error", err.Error()))
+			return fmt.Errorf("fcm send push failed: %w", err)
+		}
+		slog.Info("FCM Push Notification sent successfully via QueueWorker", slog.String("task_id", task.ID), slog.String("device_token", push.DeviceToken))
+		return nil
 
 	case TaskTypeGeneric:
 		// Generic or in-app notification logic
