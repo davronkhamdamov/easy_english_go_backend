@@ -203,13 +203,13 @@ CREATE INDEX IF NOT EXISTS idx_device_tokens_user_id ON device_token_registratio
 CREATE TABLE IF NOT EXISTS notifications (
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL,
-    channel VARCHAR(50) NOT NULL,
+    type VARCHAR(50) NOT NULL DEFAULT 'push',
     recipient VARCHAR(255) NOT NULL,
-    subject VARCHAR(255) NOT NULL DEFAULT '',
-    content TEXT NOT NULL DEFAULT '',
+    title VARCHAR(255) NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
     status VARCHAR(50) NOT NULL DEFAULT 'pending',
     sent_at TIMESTAMPTZ,
-    error_message TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -228,6 +228,11 @@ CREATE TABLE IF NOT EXISTS notification_job_tasks (
     execute_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS type VARCHAR(50) NOT NULL DEFAULT 'push';
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS title VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS body TEXT NOT NULL DEFAULT '';
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
 `
 
 // PostgresRepository implements Repository using PostgreSQL database connection.
@@ -240,7 +245,7 @@ func NewPostgresRepository(db *sql.DB) *PostgresRepository {
 	return &PostgresRepository{db: db}
 }
 
-// InitSchema initializes database tables and indexes for notification domain.
+// InitSchema initializes database tables, indexes, and schema migrations for notification domain.
 func (p *PostgresRepository) InitSchema(ctx context.Context) error {
 	_, err := p.db.ExecContext(ctx, NotificationSchemaDDL)
 	return err
