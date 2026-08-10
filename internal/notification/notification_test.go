@@ -214,6 +214,25 @@ func TestHTTPHandlers(t *testing.T) {
 		}
 	})
 
+	t.Run("POST /api/v1/notifications/push", func(t *testing.T) {
+		body := map[string]any{
+			"user_id":      "usr_push_100",
+			"device_token": "fcm_push_token_888",
+			"title":        "Test HTTP Push",
+			"body":         "HTTP Push body content",
+		}
+		jsonBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/push", bytes.NewBuffer(jsonBytes))
+		rec := httptest.NewRecorder()
+
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("expected status 202 Accepted, got %d. Body: %s", rec.Code, rec.Body.String())
+		}
+	})
+
 	t.Run("POST & GET /api/v1/notifications/devices", func(t *testing.T) {
 		body := map[string]any{
 			"user_id":      "usr_400",
