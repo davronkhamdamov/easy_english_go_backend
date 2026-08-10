@@ -704,8 +704,6 @@ func (s *UserServiceImpl) AdminCreateUser(ctx context.Context, req AdminCreateUs
 		AvatarURL:    req.AvatarURL,
 		Role:         role,
 		Status:       status,
-		TargetBand:   req.TargetBand,
-		CurrentBand:  req.CurrentBand,
 		IsActive:     status != "suspended",
 		CreatedAt:    now,
 		UpdatedAt:    now,
@@ -719,7 +717,7 @@ func (s *UserServiceImpl) AdminCreateUser(ctx context.Context, req AdminCreateUs
 	return newUser.ToResponse(), nil
 }
 
-// AdminUpdateUser updates user role, status, name, email, or band scores.
+// AdminUpdateUser updates user role, status, name, email, or profile metadata.
 func (s *UserServiceImpl) AdminUpdateUser(ctx context.Context, id string, req AdminUpdateUserRequest) (*UserResponse, error) {
 	u, err := s.repo.GetByID(ctx, id)
 	if err != nil {
@@ -741,12 +739,6 @@ func (s *UserServiceImpl) AdminUpdateUser(ctx context.Context, id string, req Ad
 	}
 	if req.IsActive != nil {
 		u.IsActive = *req.IsActive
-	}
-	if req.TargetBand > 0 {
-		u.TargetBand = req.TargetBand
-	}
-	if req.CurrentBand > 0 {
-		u.CurrentBand = req.CurrentBand
 	}
 	if req.AvatarURL != "" {
 		u.AvatarURL = req.AvatarURL

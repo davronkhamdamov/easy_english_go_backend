@@ -23,8 +23,6 @@ CREATE TABLE IF NOT EXISTS users (
     avatar_url VARCHAR(512) NOT NULL DEFAULT '',
     role VARCHAR(50) NOT NULL DEFAULT 'student',
     status VARCHAR(50) NOT NULL DEFAULT 'active',
-    target_band NUMERIC(3,1) NOT NULL DEFAULT 7.0,
-    current_band NUMERIC(3,1) NOT NULL DEFAULT 6.0,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -87,8 +85,6 @@ func (r *PostgresRepository) seedInitialData(ctx context.Context) {
 			FullName:     "Ronald Richards",
 			Role:         "student",
 			Status:       "active",
-			TargetBand:   7.5,
-			CurrentBand:  6.5,
 			AvatarURL:    "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
 			IsActive:     true,
 			CreatedAt:    now.Add(-10 * 24 * time.Hour),
@@ -102,8 +98,6 @@ func (r *PostgresRepository) seedInitialData(ctx context.Context) {
 			FullName:     "Antigravity Lead Admin",
 			Role:         "admin",
 			Status:       "active",
-			TargetBand:   9.0,
-			CurrentBand:  9.0,
 			IsActive:     true,
 			CreatedAt:    now.Add(-180 * 24 * time.Hour),
 			UpdatedAt:    now,
@@ -123,8 +117,8 @@ func (r *PostgresRepository) Create(ctx context.Context, u *User) error {
 		status = "active"
 	}
 	query := `
-		INSERT INTO users (id, email, password_hash, full_name, bio, avatar_url, role, status, target_band, current_band, is_active, created_at, updated_at, last_login_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		INSERT INTO users (id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	`
 	_, err := r.db.ExecContext(ctx, query,
 		u.ID,
@@ -135,8 +129,6 @@ func (r *PostgresRepository) Create(ctx context.Context, u *User) error {
 		u.AvatarURL,
 		u.Role,
 		status,
-		u.TargetBand,
-		u.CurrentBand,
 		u.IsActive,
 		u.CreatedAt,
 		u.UpdatedAt,
@@ -151,7 +143,7 @@ func (r *PostgresRepository) Create(ctx context.Context, u *User) error {
 // GetByID fetches a user by their unique ID.
 func (r *PostgresRepository) GetByID(ctx context.Context, id string) (*User, error) {
 	query := `
-		SELECT id, email, password_hash, full_name, bio, avatar_url, role, status, target_band, current_band, is_active, created_at, updated_at, last_login_at
+		SELECT id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at
 		FROM users
 		WHERE id = $1
 	`
@@ -165,8 +157,6 @@ func (r *PostgresRepository) GetByID(ctx context.Context, id string) (*User, err
 		&u.AvatarURL,
 		&u.Role,
 		&u.Status,
-		&u.TargetBand,
-		&u.CurrentBand,
 		&u.IsActive,
 		&u.CreatedAt,
 		&u.UpdatedAt,
@@ -184,7 +174,7 @@ func (r *PostgresRepository) GetByID(ctx context.Context, id string) (*User, err
 // GetByEmail fetches a user by their email address.
 func (r *PostgresRepository) GetByEmail(ctx context.Context, email string) (*User, error) {
 	query := `
-		SELECT id, email, password_hash, full_name, bio, avatar_url, role, status, target_band, current_band, is_active, created_at, updated_at, last_login_at
+		SELECT id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at
 		FROM users
 		WHERE email = $1
 	`
@@ -198,8 +188,6 @@ func (r *PostgresRepository) GetByEmail(ctx context.Context, email string) (*Use
 		&u.AvatarURL,
 		&u.Role,
 		&u.Status,
-		&u.TargetBand,
-		&u.CurrentBand,
 		&u.IsActive,
 		&u.CreatedAt,
 		&u.UpdatedAt,
@@ -216,7 +204,7 @@ func (r *PostgresRepository) GetByEmail(ctx context.Context, email string) (*Use
 
 // List returns users matching search, role, and status filters.
 func (r *PostgresRepository) List(ctx context.Context, search, role, status string) ([]*User, error) {
-	query := `SELECT id, email, password_hash, full_name, bio, avatar_url, role, status, target_band, current_band, is_active, created_at, updated_at, last_login_at FROM users WHERE 1=1`
+	query := `SELECT id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at FROM users WHERE 1=1`
 	var args []interface{}
 	argIdx := 1
 
@@ -255,8 +243,6 @@ func (r *PostgresRepository) List(ctx context.Context, search, role, status stri
 			&u.AvatarURL,
 			&u.Role,
 			&u.Status,
-			&u.TargetBand,
-			&u.CurrentBand,
 			&u.IsActive,
 			&u.CreatedAt,
 			&u.UpdatedAt,
@@ -274,8 +260,8 @@ func (r *PostgresRepository) Update(ctx context.Context, u *User) error {
 	u.UpdatedAt = time.Now().UTC()
 	query := `
 		UPDATE users
-		SET full_name = $1, bio = $2, avatar_url = $3, role = $4, status = $5, target_band = $6, current_band = $7, is_active = $8, updated_at = $9, last_login_at = $10
-		WHERE id = $11
+		SET full_name = $1, bio = $2, avatar_url = $3, role = $4, status = $5, is_active = $6, updated_at = $7, last_login_at = $8
+		WHERE id = $9
 	`
 	res, err := r.db.ExecContext(ctx, query,
 		u.FullName,
@@ -283,8 +269,6 @@ func (r *PostgresRepository) Update(ctx context.Context, u *User) error {
 		u.AvatarURL,
 		u.Role,
 		u.Status,
-		u.TargetBand,
-		u.CurrentBand,
 		u.IsActive,
 		u.UpdatedAt,
 		u.LastLoginAt,
@@ -425,8 +409,6 @@ func (m *MemoryRepository) seedInitialData() {
 			FullName:     "Ronald Richards",
 			Role:         "student",
 			Status:       "active",
-			TargetBand:   7.5,
-			CurrentBand:  6.5,
 			AvatarURL:    "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
 			IsActive:     true,
 			CreatedAt:    now.Add(-10 * 24 * time.Hour),
@@ -440,8 +422,6 @@ func (m *MemoryRepository) seedInitialData() {
 			FullName:     "Alice Smith",
 			Role:         "student",
 			Status:       "active",
-			TargetBand:   8.0,
-			CurrentBand:  7.0,
 			AvatarURL:    "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150",
 			IsActive:     true,
 			CreatedAt:    now.Add(-15 * 24 * time.Hour),
@@ -455,8 +435,6 @@ func (m *MemoryRepository) seedInitialData() {
 			FullName:     "Dr. Marcus Vance",
 			Role:         "instructor",
 			Status:       "active",
-			TargetBand:   9.0,
-			CurrentBand:  9.0,
 			AvatarURL:    "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150",
 			IsActive:     true,
 			CreatedAt:    now.Add(-60 * 24 * time.Hour),
@@ -470,8 +448,6 @@ func (m *MemoryRepository) seedInitialData() {
 			FullName:     "Dmitry Volkov",
 			Role:         "student",
 			Status:       "pending",
-			TargetBand:   6.5,
-			CurrentBand:  5.5,
 			IsActive:     true,
 			CreatedAt:    now.Add(-2 * 24 * time.Hour),
 			UpdatedAt:    now,
@@ -484,8 +460,6 @@ func (m *MemoryRepository) seedInitialData() {
 			FullName:     "Antigravity Lead Admin",
 			Role:         "admin",
 			Status:       "active",
-			TargetBand:   9.0,
-			CurrentBand:  9.0,
 			IsActive:     true,
 			CreatedAt:    now.Add(-180 * 24 * time.Hour),
 			UpdatedAt:    now,
@@ -498,8 +472,6 @@ func (m *MemoryRepository) seedInitialData() {
 			FullName:     "Malika Karimova",
 			Role:         "student",
 			Status:       "suspended",
-			TargetBand:   7.0,
-			CurrentBand:  6.0,
 			IsActive:     false,
 			CreatedAt:    now.Add(-40 * 24 * time.Hour),
 			UpdatedAt:    now,
@@ -613,12 +585,6 @@ func (m *MemoryRepository) Update(ctx context.Context, u *User) error {
 		existing.Status = u.Status
 		existing.IsActive = u.Status != "suspended"
 	}
-	if u.TargetBand > 0 {
-		existing.TargetBand = u.TargetBand
-	}
-	if u.CurrentBand > 0 {
-		existing.CurrentBand = u.CurrentBand
-	}
 	existing.UpdatedAt = time.Now().UTC()
 	return nil
 }
@@ -679,4 +645,3 @@ func (m *MemoryRepository) RevokeAllUserSessions(ctx context.Context, userID str
 	}
 	return nil
 }
-

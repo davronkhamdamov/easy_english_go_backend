@@ -192,12 +192,10 @@ func TestAdminUserCRUD(t *testing.T) {
 
 	// 1. Admin Create User
 	createReq := AdminCreateUserRequest{
-		Email:       "newstudent@easyielts.com",
-		FullName:    "New Student",
-		Role:        "student",
-		Status:      "active",
-		TargetBand:  8.0,
-		CurrentBand: 6.5,
+		Email:    "newstudent@easyielts.com",
+		FullName: "New Student",
+		Role:     "student",
+		Status:   "active",
 	}
 
 	u, err := svc.AdminCreateUser(ctx, createReq)
@@ -219,16 +217,14 @@ func TestAdminUserCRUD(t *testing.T) {
 
 	// 3. Admin Update User
 	upReq := AdminUpdateUserRequest{
-		Role:        "instructor",
-		Status:      "active",
-		TargetBand:  8.5,
-		CurrentBand: 8.5,
+		Role:   "instructor",
+		Status: "active",
 	}
 	updated, err := svc.AdminUpdateUser(ctx, u.ID, upReq)
 	if err != nil {
 		t.Fatalf("AdminUpdateUser failed: %v", err)
 	}
-	if updated.Role != "instructor" || updated.TargetBand != 8.5 {
+	if updated.Role != "instructor" {
 		t.Errorf("Unexpected updated user fields: %+v", updated)
 	}
 
@@ -284,4 +280,3 @@ func TestUserService_LoginSendsFCMTokenToUser(t *testing.T) {
 		t.Errorf("Expected User ID %s, got %s", authRes.User.ID, loginRes.User.ID)
 	}
 }
-

@@ -1,22 +1,21 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
-
-	"easy/internal/practice"
+	"time"
 )
 
-func TestGrammarAPIEndpoints(t *testing.T) {
+func TestGatewayHealthAndPingEndpoints(t *testing.T) {
 	cfg := DefaultConfig()
 	router := NewRouter(cfg, nil)
 	handler := router.SetupRoutes()
 
-	t.Run("GET /api/v1/grammar/topics", func(t *testing.T) {
-		req := httptest.NewRequest("GET", "/api/v1/grammar/topics", nil)
+	t.Run("GET /health", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/health", nil)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 
@@ -26,46 +25,16 @@ func TestGrammarAPIEndpoints(t *testing.T) {
 
 		var resp map[string]interface{}
 		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-			t.Fatalf("failed to decode response: %v", err)
+			t.Fatalf("failed to decode health response: %v", err)
 		}
 
-		if resp["status"] != "success" {
-			t.Errorf("expected status 'success', got %v", resp["status"])
-		}
-	})
-
-	t.Run("POST /api/v1/grammar/exercise/submit", func(t *testing.T) {
-		payload := practice.GrammarExerciseSubmitRequest{
-			TopicID: "topic_articles",
-			Answers: map[string]string{
-				"ex_articles_1": "The",
-			},
-			TimeSpentSeconds: 45,
-		}
-		body, _ := json.Marshal(payload)
-
-		req := httptest.NewRequest("POST", "/api/v1/grammar/exercise/submit", bytes.NewBuffer(body))
-		req.Header.Set("Content-Type", "application/json")
-		rr := httptest.NewRecorder()
-		handler.ServeHTTP(rr, req)
-
-		// Returns 400 when topic is not seeded in database, which is expected behavior for dynamic content
-		if rr.Code != http.StatusOK && rr.Code != http.StatusBadRequest {
-			t.Fatalf("expected status 200 or 400, got %d", rr.Code)
+		if resp["status"] != "healthy" {
+			t.Errorf("expected status 'healthy', got %v", resp["status"])
 		}
 	})
 
-	t.Run("POST /api/v1/grammar/mistakes/log", func(t *testing.T) {
-		payload := practice.GrammarMistakeLogRequest{
-			TopicCategory:     "Subject-Verb Agreement",
-			OriginalSentence:  "The list of items are on the desk.",
-			CorrectedSentence: "The list of items IS on the desk.",
-			Explanation:       "The singular head noun 'list' requires singular verb 'is'.",
-		}
-		body, _ := json.Marshal(payload)
-
-		req := httptest.NewRequest("POST", "/api/v1/grammar/mistakes/log", bytes.NewBuffer(body))
-		req.Header.Set("Content-Type", "application/json")
+	t.Run("GET /api/v1/ping", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/api/v1/ping", nil)
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 
@@ -73,51 +42,98 @@ func TestGrammarAPIEndpoints(t *testing.T) {
 			t.Fatalf("expected status 200, got %d", rr.Code)
 		}
 
-		var resp map[string]interface{}
+		var resp map[string]string
 		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-			t.Fatalf("failed to decode mistake log response: %v", err)
+			t.Fatalf("failed to decode ping response: %v", err)
 		}
 
-		if resp["status"] != "success" {
-			t.Errorf("expected status 'success', got %v", resp["status"])
+		if resp["message"] != "pong" {
+			t.Errorf("expected message 'pong', got %v", resp["message"])
 		}
 	})
+}
 
-	t.Run("GET /api/v1/grammar/mistakes", func(t *testing.T) {
-		req := httptest.NewRequest("GET", "/api/v1/grammar/mistakes", nil)
-		rr := httptest.NewRecorder()
-		handler.ServeHTTP(rr, req)
+func TestEducationalProxyRoutes_UnconfiguredUpstream(t *testing.T) {
+	cfg := DefaultConfig()
+	router := NewRouter(cfg, nil)
+	handler := router.SetupRoutes()
 
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected status 200, got %d", rr.Code)
-		}
+	educationalEndpoints := []string{
+		"/api/v1/grammar/topics",
+		"/api/v1/placement/submit",
+		"/api/v1/mock_exam/papers",
+		"/api/v1/recommendations",
+		"/api/v1/practice/content",
+	}
 
-		var resp map[string]interface{}
-		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-			t.Fatalf("failed to decode mistakes response: %v", err)
-		}
+	for _, ep := range educationalEndpoints {
+		t.Run("Proxy "+ep, func(t *testing.T) {
+			req := httptest.NewRequest("GET", ep, nil)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
 
-		if resp["status"] != "success" {
-			t.Errorf("expected status 'success', got %v", resp["status"])
-		}
-	})
+			if rr.Code != http.StatusServiceUnavailable {
+				t.Fatalf("expected status 503 for unconfigured upstream %s, got %d", ep, rr.Code)
+			}
 
-	t.Run("GET /api/v1/grammar/recommendations", func(t *testing.T) {
-		req := httptest.NewRequest("GET", "/api/v1/grammar/recommendations", nil)
-		rr := httptest.NewRecorder()
-		handler.ServeHTTP(rr, req)
+			var resp map[string]string
+			if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+				t.Fatalf("failed to decode 503 response: %v", err)
+			}
 
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected status 200, got %d", rr.Code)
-		}
+			if resp["status"] != "service_unavailable" {
+				t.Errorf("expected status 'service_unavailable', got %s", resp["status"])
+			}
+		})
+	}
+}
 
-		var resp practice.WeakTopicRecommendationResponse
-		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-			t.Fatalf("failed to decode recommendations response: %v", err)
-		}
+func TestEducationalProxyRoutes_ConfiguredUpstream(t *testing.T) {
+	// Spin up a mock Django server
+	var receivedUserID, receivedRole, receivedReqID string
+	mockDjango := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedUserID = r.Header.Get("X-User-ID")
+		receivedRole = r.Header.Get("X-User-Role")
+		receivedReqID = r.Header.Get("X-Request-ID")
 
-		if resp.Status != "success" {
-			t.Errorf("expected status 'success', got %s", resp.Status)
-		}
-	})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"success","source":"django"}`))
+	}))
+	defer mockDjango.Close()
+
+	_ = os.Setenv("DJANGO_BACKEND_URL", mockDjango.URL)
+	defer os.Unsetenv("DJANGO_BACKEND_URL")
+
+	cfg := DefaultConfig()
+	router := NewRouter(cfg, nil)
+	handler := router.SetupRoutes()
+
+	// Generate valid JWT token for Go auth context test
+	token, err := GenerateJWT("usr_test_123", "student", cfg.JWTSecret, 1*time.Hour)
+	if err != nil {
+		t.Fatalf("Failed to generate JWT: %v", err)
+	}
+
+	req := httptest.NewRequest("GET", "/api/v1/grammar/topics", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-User-ID", "malicious_user_id_override") // Should be stripped by Go proxy!
+	req.Header.Set("X-Request-ID", "req_custom_id_100")
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK from proxied Django mock, got %d", rr.Code)
+	}
+
+	if receivedUserID != "usr_test_123" {
+		t.Errorf("Expected forwarded X-User-ID 'usr_test_123', got '%s'", receivedUserID)
+	}
+	if receivedRole != "student" {
+		t.Errorf("Expected forwarded X-User-Role 'student', got '%s'", receivedRole)
+	}
+	if receivedReqID != "req_custom_id_100" {
+		t.Errorf("Expected forwarded X-Request-ID 'req_custom_id_100', got '%s'", receivedReqID)
+	}
 }

@@ -9,7 +9,7 @@ import (
 	"os"
 )
 
-// ProxyHandler manages reverse proxy forwarding to microservice engines (e.g. Django DRF backend).
+// ProxyHandler manages reverse proxy forwarding to upstream educational and AI microservice engines (e.g. Django DRF backend).
 type ProxyHandler struct {
 	targetURL *url.URL
 	proxy     *httputil.ReverseProxy
@@ -33,15 +33,48 @@ func NewProxyHandler(logger *slog.Logger) *ProxyHandler {
 	if backendURLStr != "" {
 		if u, err := url.Parse(backendURLStr); err == nil {
 			target = u
-			revProxy = httputil.NewSingleHostReverseProxy(target)
-			revProxy.ErrorHandler = func(w http.ResponseWriter, req *http.Request, err error) {
-				logger.Error("reverse proxy failure", slog.String("target", target.String()), slog.String("error", err.Error()))
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadGateway)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"error":  "Upstream microservice engine unreachable",
-					"detail": err.Error(),
-				})
+			revProxy = &httputil.ReverseProxy{
+				Director: func(req *http.Request) {
+					req.URL.Scheme = target.Scheme
+					req.URL.Host = target.Host
+					req.Host = target.Host
+
+					// 1. Strip untrusted client-supplied identity headers
+					req.Header.Del("X-User-ID")
+					req.Header.Del("X-User-Role")
+					req.Header.Del("X-User-Roles")
+
+					// 2. Propagate X-Request-ID
+					reqID, _ := req.Context().Value(RequestIDKey).(string)
+					if reqID == "" {
+						reqID = req.Header.Get("X-Request-ID")
+					}
+					if reqID != "" {
+						req.Header.Set("X-Request-ID", reqID)
+					}
+
+					// 3. Forward verified identity context from Go authentication middleware
+					if userID, ok := req.Context().Value(UserIDKey).(string); ok && userID != "" {
+						req.Header.Set("X-User-ID", userID)
+					}
+					if role, ok := req.Context().Value(UserRoleKey).(string); ok && role != "" {
+						req.Header.Set("X-User-Roles", role)
+						req.Header.Set("X-User-Role", role)
+					}
+				},
+				ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
+					logger.Error("reverse proxy failure",
+						slog.String("target", target.String()),
+						slog.String("path", req.URL.Path),
+						slog.String("error", err.Error()),
+					)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadGateway)
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"error":  "Upstream microservice engine unreachable",
+						"detail": err.Error(),
+					})
+				},
 			}
 		}
 	}
@@ -53,55 +86,70 @@ func NewProxyHandler(logger *slog.Logger) *ProxyHandler {
 	}
 }
 
-// RegisterRoutes registers proxy routing patterns onto http.ServeMux.
-func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/content/", h.HandleContentEngine)
-	mux.HandleFunc("GET /api/v1/content/stats/", h.HandleContentEngine)
-	mux.HandleFunc("GET /api/v1/content/writing-prompts/", h.HandleContentEngine)
-	mux.HandleFunc("GET /api/v1/content/speaking-prompts/", h.HandleContentEngine)
-	mux.HandleFunc("POST /api/v1/assessment/evaluate/", h.HandleAssessmentEngine)
-	mux.HandleFunc("GET /api/v1/assessment/rubric/", h.HandleAssessmentEngine)
-	mux.HandleFunc("GET /api/v1/analytics/events/", h.HandleAnalyticsEngine)
-	mux.HandleFunc("GET /api/v1/analytics/daily/", h.HandleAnalyticsEngine)
-	mux.HandleFunc("GET /api/v1/analytics/weekly/", h.HandleAnalyticsEngine)
-	mux.HandleFunc("POST /api/v1/analytics/publish/", h.HandleAnalyticsEngine)
-	mux.HandleFunc("GET /api/v1/search/", h.HandleSearchEngine)
-	mux.HandleFunc("GET /api/v1/search/suggest/", h.HandleSearchEngine)
-	mux.HandleFunc("GET /api/v1/content-recommendations/", h.HandleContentRecommendationEngine)
-	mux.HandleFunc("GET /api/v1/content-recommendations/by-skill/", h.HandleContentRecommendationEngine)
-	mux.HandleFunc("GET /api/v1/content-recommendations/next/", h.HandleContentRecommendationEngine)
+// RegisterRoutes registers all educational & AI reverse proxy routes onto http.ServeMux.
+func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http.Handler) http.Handler) {
+	routes := []string{
+		"/api/v1/content/",
+		"/api/v1/content",
+		"/api/v1/assessment/",
+		"/api/v1/assessment",
+		"/api/v1/vocabulary/",
+		"/api/v1/vocabulary",
+		"/api/v1/wordbank/",
+		"/api/v1/wordbank",
+		"/api/v1/grammar/",
+		"/api/v1/grammar",
+		"/api/v1/reading/",
+		"/api/v1/reading",
+		"/api/v1/listening/",
+		"/api/v1/listening",
+		"/api/v1/speaking/",
+		"/api/v1/speaking",
+		"/api/v1/writing/",
+		"/api/v1/writing",
+		"/api/v1/placement/",
+		"/api/v1/placement",
+		"/api/v1/mock_exam/",
+		"/api/v1/mock_exam",
+		"/api/v1/curriculum/",
+		"/api/v1/curriculum",
+		"/api/v1/recommendations/",
+		"/api/v1/recommendations",
+		"/api/v1/content-recommendations/",
+		"/api/v1/content-recommendations",
+		"/api/v1/learning-path/",
+		"/api/v1/learning-path",
+		"/api/v1/search/",
+		"/api/v1/search",
+		"/api/v1/analytics/",
+		"/api/v1/analytics",
+		"/api/v1/subscriptions/",
+		"/api/v1/subscriptions",
+		"/api/v1/practice/",
+		"/api/v1/practice",
+		"/api/v1/ai/",
+		"/api/v1/ai",
+	}
+
+	proxyFunc := optionalAuth(http.HandlerFunc(h.ServeProxy))
+	for _, route := range routes {
+		mux.Handle(route, proxyFunc)
+	}
 }
 
-func (h *ProxyHandler) serveProxyOrServiceUnavailable(w http.ResponseWriter, r *http.Request, engineName string) {
+// ServeProxy forwards requests to the upstream Django backend or returns 503 if not configured.
+func (h *ProxyHandler) ServeProxy(w http.ResponseWriter, r *http.Request) {
 	if h.proxy != nil && h.targetURL != nil {
 		h.proxy.ServeHTTP(w, r)
 		return
 	}
 
+	h.logger.Warn("upstream backend not configured for proxy request", slog.String("path", r.URL.Path))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_ = json.NewEncoder(w).Encode(map[string]string{
-		"error":  engineName + " backend service is not configured or offline",
+		"error":  "Educational/AI upstream backend service is not configured or offline",
 		"status": "service_unavailable",
+		"path":   r.URL.Path,
 	})
-}
-
-func (h *ProxyHandler) HandleContentEngine(w http.ResponseWriter, r *http.Request) {
-	h.serveProxyOrServiceUnavailable(w, r, "Content Engine")
-}
-
-func (h *ProxyHandler) HandleAssessmentEngine(w http.ResponseWriter, r *http.Request) {
-	h.serveProxyOrServiceUnavailable(w, r, "Assessment Engine")
-}
-
-func (h *ProxyHandler) HandleAnalyticsEngine(w http.ResponseWriter, r *http.Request) {
-	h.serveProxyOrServiceUnavailable(w, r, "Analytics Engine")
-}
-
-func (h *ProxyHandler) HandleSearchEngine(w http.ResponseWriter, r *http.Request) {
-	h.serveProxyOrServiceUnavailable(w, r, "Search Engine")
-}
-
-func (h *ProxyHandler) HandleContentRecommendationEngine(w http.ResponseWriter, r *http.Request) {
-	h.serveProxyOrServiceUnavailable(w, r, "Content Recommendation Engine")
 }

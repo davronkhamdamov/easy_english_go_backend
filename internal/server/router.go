@@ -20,7 +20,6 @@ import (
 
 	"easy/internal/audit"
 	"easy/internal/notification"
-	"easy/internal/practice"
 	"easy/internal/user"
 	"easy/pkg/database"
 )
@@ -47,6 +46,7 @@ type Config struct {
 	WriteTimeout       time.Duration `json:"write_timeout"`
 	IdleTimeout        time.Duration `json:"idle_timeout"`
 	ShutdownTimeout    time.Duration `json:"shutdown_timeout"`
+	DefaultAIProvider  string        `json:"default_ai_provider"`
 }
 
 // DefaultConfig returns reasonable defaults for initial server setup.
@@ -62,6 +62,7 @@ func DefaultConfig() *Config {
 		WriteTimeout:       15 * time.Second,
 		IdleTimeout:        60 * time.Second,
 		ShutdownTimeout:    10 * time.Second,
+		DefaultAIProvider:  "gemini",
 	}
 }
 
@@ -93,7 +94,7 @@ func NewRouter(cfg *Config, logger *slog.Logger) *Router {
 
 // SetupRoutes registers system routes and wraps the router in middleware stack.
 func (r *Router) SetupRoutes() http.Handler {
-	// Try PostgreSQL production database initialization
+	// PostgreSQL production database initialization with explicit environment controls
 	pgCfg := database.DefaultPostgresConfig()
 	if host := os.Getenv("POSTGRES_HOST"); host != "" {
 		pgCfg.Host = host
@@ -119,9 +120,13 @@ func (r *Router) SetupRoutes() http.Handler {
 		pgUserRepo := user.NewPostgresRepository(pgDB.DB())
 		if initErr := pgUserRepo.InitSchema(ctx); initErr == nil {
 			userRepo = pgUserRepo
-			slog.Info("PostgreSQL production database connected and user schema initialized successfully")
+			slog.Info("PostgreSQL database connected and user schema initialized successfully")
 		} else {
-			slog.Warn("PostgreSQL user schema init failed, falling back to MemoryRepository", slog.String("error", initErr.Error()))
+			if r.Config.Env == "production" {
+				slog.Error("CRITICAL: PostgreSQL user schema init failed in production mode", slog.String("error", initErr.Error()))
+			} else {
+				slog.Warn("PostgreSQL user schema init failed in development mode, falling back to MemoryRepository", slog.String("error", initErr.Error()))
+			}
 			userRepo = user.NewMemoryRepository()
 		}
 
@@ -133,11 +138,15 @@ func (r *Router) SetupRoutes() http.Handler {
 			slog.Warn("PostgreSQL notification schema init failed, falling back to MemoryRepository", slog.String("error", initErr.Error()))
 		}
 	} else {
-		slog.Warn("PostgreSQL connection failed, falling back to MemoryRepository", slog.String("error", err.Error()))
+		if r.Config.Env == "production" {
+			slog.Error("CRITICAL: PostgreSQL connection failed in production mode", slog.String("error", err.Error()))
+		} else {
+			slog.Warn("PostgreSQL connection failed in development mode, falling back to MemoryRepository", slog.String("error", err.Error()))
+		}
 		userRepo = user.NewMemoryRepository()
 	}
 
-	// 1. Notification Domain Service & Handlers
+	// 1. Notification Infrastructure Service & Handlers
 	redisClient := notification.NewMemoryRedisClient()
 	queueCfg := notification.DefaultQueueConfig()
 	queueWorker := notification.NewQueueWorker(redisClient, queueCfg)
@@ -154,28 +163,22 @@ func (r *Router) SetupRoutes() http.Handler {
 	notifHandler := notification.NewHandler(notifService, queueWorker)
 	notifHandler.RegisterRoutes(r.Mux)
 
-	// 2. User Domain Service & Handlers
+	// 2. User Authentication & Identity Domain Service & Handlers
 	userService := user.NewUserService(userRepo, user.DefaultServiceConfig(r.Config.JWTSecret), notifService)
 	r.UserHandler = user.NewUserHandler(userService)
 	r.UserHandler.RegisterRoutes(r.Mux)
 
-	// 3. Practice Content & Learning Domain Service & Handlers
-	practiceRepo := practice.NewMemoryRepository()
-	practiceService := practice.NewPracticeService(practiceRepo)
-	practiceHandler := practice.NewHandler(practiceService)
-	practiceHandler.RegisterRoutes(r.Mux)
-
-	// 4. Audit Log Domain Service & Handlers
+	// 3. Audit Log & Gateway Telemetry Domain Service & Handlers
 	auditRepo := audit.NewMemoryRepository()
 	auditService := audit.NewAuditService(auditRepo)
 	auditHandler := audit.NewHandler(auditService)
 	auditHandler.RegisterRoutes(r.Mux)
 
-	// 5. Microservice Engine Reverse Proxy
+	// 4. Reverse Proxy for Upstream Educational & AI Microservices (Django DRF / AI Engine)
 	proxyHandler := NewProxyHandler(r.Logger)
-	proxyHandler.RegisterRoutes(r.Mux)
+	proxyHandler.RegisterRoutes(r.Mux, r.OptionalJWTAuthMiddleware)
 
-	// System Endpoints
+	// Gateway Infrastructure Endpoints
 	r.Mux.HandleFunc("GET /health", r.handleHealthCheck)
 	r.Mux.HandleFunc("GET /api/v1/ping", r.handlePing)
 
@@ -387,6 +390,25 @@ type JWTClaims struct {
 	Role string `json:"role"`
 	Exp  int64  `json:"exp"`
 	Iat  int64  `json:"iat"`
+}
+
+// OptionalJWTAuthMiddleware attempts to decode JWT claims if Bearer token is supplied, populating request context for proxy headers without enforcing authentication.
+func (r *Router) OptionalJWTAuthMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		authHeader := req.Header.Get("Authorization")
+		if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
+			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+			claims, err := r.verifyJWT(tokenStr)
+			if err == nil && claims != nil {
+				ctx := req.Context()
+				ctx = context.WithValue(ctx, UserIDKey, claims.Sub)
+				ctx = context.WithValue(ctx, UserRoleKey, claims.Role)
+				ctx = context.WithValue(ctx, ClaimsKey, claims)
+				req = req.WithContext(ctx)
+			}
+		}
+		next.ServeHTTP(w, req)
+	})
 }
 
 // JWTAuthMiddleware verifies HMAC-SHA256 JWT tokens in Authorization headers.

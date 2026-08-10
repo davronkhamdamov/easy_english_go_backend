@@ -16,7 +16,7 @@ var (
 	ErrUnauthorized       = errors.New("unauthorized access")
 )
 
-// User represents the core user domain model.
+// User represents the core user authentication identity model.
 type User struct {
 	ID           string    `json:"id"`
 	Email        string    `json:"email"`
@@ -26,8 +26,6 @@ type User struct {
 	AvatarURL    string    `json:"avatar_url,omitempty"`
 	Role         string    `json:"role"`
 	Status       string    `json:"status"` // active, pending, suspended
-	TargetBand   float64   `json:"target_band,omitempty"`
-	CurrentBand  float64   `json:"current_band,omitempty"`
 	IsActive     bool      `json:"is_active"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -80,26 +78,22 @@ type UpdateProfileRequest struct {
 
 // AdminCreateUserRequest holds fields for admin user creation.
 type AdminCreateUserRequest struct {
-	Email       string  `json:"email"`
-	Password    string  `json:"password,omitempty"`
-	FullName    string  `json:"full_name"`
-	Role        string  `json:"role"`
-	Status      string  `json:"status"`
-	TargetBand  float64 `json:"target_band,omitempty"`
-	CurrentBand float64 `json:"current_band,omitempty"`
-	AvatarURL   string  `json:"avatar_url,omitempty"`
+	Email     string `json:"email"`
+	Password  string `json:"password,omitempty"`
+	FullName  string `json:"full_name"`
+	Role      string `json:"role"`
+	Status    string `json:"status"`
+	AvatarURL string `json:"avatar_url,omitempty"`
 }
 
 // AdminUpdateUserRequest holds fields for admin user updates.
 type AdminUpdateUserRequest struct {
-	Email       string  `json:"email,omitempty"`
-	FullName    string  `json:"full_name,omitempty"`
-	Role        string  `json:"role,omitempty"`
-	Status      string  `json:"status,omitempty"`
-	TargetBand  float64 `json:"target_band,omitempty"`
-	CurrentBand float64 `json:"current_band,omitempty"`
-	AvatarURL   string  `json:"avatar_url,omitempty"`
-	IsActive    *bool   `json:"is_active,omitempty"`
+	Email     string `json:"email,omitempty"`
+	FullName  string `json:"full_name,omitempty"`
+	Role      string `json:"role,omitempty"`
+	Status    string `json:"status,omitempty"`
+	AvatarURL string `json:"avatar_url,omitempty"`
+	IsActive  *bool  `json:"is_active,omitempty"`
 }
 
 // RefreshTokenRequest holds the refresh token for issuing a new access token.
@@ -109,15 +103,13 @@ type RefreshTokenRequest struct {
 
 // UserResponse is the safe public representation of a User model.
 type UserResponse struct {
-	ID          string    `json:"id"`
-	Email       string    `json:"email"`
-	FullName    string    `json:"full_name"`
-	Bio         string    `json:"bio,omitempty"`
-	AvatarURL   string    `json:"avatar_url,omitempty"`
-	Role        string    `json:"role"`
-	Status      string    `json:"status"`
-	TargetBand  float64   `json:"target_band,omitempty"`
-	CurrentBand float64   `json:"current_band,omitempty"`
+	ID               string    `json:"id"`
+	Email            string    `json:"email"`
+	FullName         string    `json:"full_name"`
+	Bio              string    `json:"bio,omitempty"`
+	AvatarURL        string    `json:"avatar_url,omitempty"`
+	Role             string    `json:"role"`
+	Status           string    `json:"status"`
 	DeviceTokens     []string  `json:"device_tokens,omitempty"`
 	DeviceTokenCount int       `json:"device_token_count"`
 	IsActive         bool      `json:"is_active"`
@@ -144,8 +136,6 @@ func (u *User) ToResponse() *UserResponse {
 		AvatarURL:   u.AvatarURL,
 		Role:        u.Role,
 		Status:      status,
-		TargetBand:  u.TargetBand,
-		CurrentBand: u.CurrentBand,
 		IsActive:    u.IsActive,
 		CreatedAt:   u.CreatedAt,
 		UpdatedAt:   u.UpdatedAt,
