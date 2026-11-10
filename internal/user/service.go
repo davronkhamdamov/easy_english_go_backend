@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/mail"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,15 +38,38 @@ type ServiceConfig struct {
 	RefreshTokenDuration time.Duration
 }
 
-// DefaultServiceConfig returns sane production defaults.
+// DefaultServiceConfig returns sane production defaults with 30-day access token lifetime.
 func DefaultServiceConfig(jwtSecret string) ServiceConfig {
 	if jwtSecret == "" {
 		jwtSecret = "super-secret-mvp-jwt-key-change-in-production"
 	}
+
+	accessDuration := 30 * 24 * time.Hour
+	if durStr := os.Getenv("JWT_ACCESS_TOKEN_DURATION"); durStr != "" {
+		if dur, err := time.ParseDuration(durStr); err == nil {
+			accessDuration = dur
+		} else if strings.HasSuffix(durStr, "d") {
+			if days, err := strconv.Atoi(strings.TrimSuffix(durStr, "d")); err == nil {
+				accessDuration = time.Duration(days) * 24 * time.Hour
+			}
+		}
+	}
+
+	refreshDuration := 90 * 24 * time.Hour
+	if durStr := os.Getenv("JWT_REFRESH_TOKEN_DURATION"); durStr != "" {
+		if dur, err := time.ParseDuration(durStr); err == nil {
+			refreshDuration = dur
+		} else if strings.HasSuffix(durStr, "d") {
+			if days, err := strconv.Atoi(strings.TrimSuffix(durStr, "d")); err == nil {
+				refreshDuration = time.Duration(days) * 24 * time.Hour
+			}
+		}
+	}
+
 	return ServiceConfig{
 		JWTSecret:            []byte(jwtSecret),
-		AccessTokenDuration:  15 * time.Minute,
-		RefreshTokenDuration: 7 * 24 * time.Hour,
+		AccessTokenDuration:  accessDuration,
+		RefreshTokenDuration: refreshDuration,
 	}
 }
 

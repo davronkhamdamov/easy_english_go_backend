@@ -180,6 +180,22 @@ func TestNotificationServiceAndProviders(t *testing.T) {
 			t.Fatalf("expected 1 push notification sent, got %d", pushProv.GetSentCount())
 		}
 	})
+
+	t.Run("Enqueue Push With No Tokens Ignored", func(t *testing.T) {
+		req := SendPushRequest{
+			UserID: "usr_no_tokens_999",
+			Title:  "Ignored Message",
+			Body:   "This user has no device tokens",
+		}
+
+		notif, task, err := svc.EnqueuePush(ctx, req)
+		if err != nil {
+			t.Fatalf("expected no error when ignoring missing tokens, got: %v", err)
+		}
+		if notif != nil || task != nil {
+			t.Fatalf("expected nil notification and task, got notif=%v, task=%v", notif, task)
+		}
+	})
 }
 
 func TestHTTPHandlers(t *testing.T) {
@@ -230,6 +246,32 @@ func TestHTTPHandlers(t *testing.T) {
 
 		if rec.Code != http.StatusAccepted {
 			t.Fatalf("expected status 202 Accepted, got %d. Body: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("POST /api/v1/notifications/push - ignore missing device tokens", func(t *testing.T) {
+		body := map[string]any{
+			"user_id": "usr_12345678",
+			"title":   "Test Push Ignored",
+			"body":    "Push body content",
+		}
+		jsonBytes, _ := json.Marshal(body)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/push", bytes.NewBuffer(jsonBytes))
+		rec := httptest.NewRecorder()
+
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected status 200 OK, got %d. Body: %s", rec.Code, rec.Body.String())
+		}
+
+		var res map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&res); err != nil {
+			t.Fatalf("failed to decode response: %v", err)
+		}
+		if res["status"] != "ignored" {
+			t.Fatalf("expected status 'ignored', got %v", res["status"])
 		}
 	})
 

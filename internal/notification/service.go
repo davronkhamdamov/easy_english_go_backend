@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -142,25 +143,42 @@ func (s *NotificationService) EnqueueEmail(ctx context.Context, req SendEmailReq
 // EnqueuePush prepares and enqueues a push notification job task.
 func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushRequest) (*Notification, *JobTask, error) {
 	var targetTokens []string
-	if req.DeviceToken != "" {
-		targetTokens = append(targetTokens, req.DeviceToken)
+	deviceToken := strings.TrimSpace(req.DeviceToken)
+	userID := strings.TrimSpace(req.UserID)
+
+	if deviceToken != "" {
+		targetTokens = append(targetTokens, deviceToken)
 	} else {
-		if req.UserID == "" {
+		if userID == "" {
 			return nil, nil, errors.New("either user_id or device_token is required for push notification")
 		}
-		tokens, err := s.repo.GetUserDeviceTokens(ctx, req.UserID)
-		if err != nil || len(tokens) == 0 {
-			return nil, nil, fmt.Errorf("no registered device tokens found for user %s", req.UserID)
+		tokens, err := s.repo.GetUserDeviceTokens(ctx, userID)
+		if err != nil {
+			slog.Warn("Failed to query device tokens for user, ignoring push notification",
+				slog.String("user_id", userID),
+				slog.String("error", err.Error()),
+			)
+			return nil, nil, nil
+		}
+		if len(tokens) == 0 {
+			slog.Info("No registered device tokens found for user, ignoring push notification",
+				slog.String("user_id", userID),
+			)
+			return nil, nil, nil
 		}
 		for _, t := range tokens {
-			if t.DeviceToken != "" {
-				targetTokens = append(targetTokens, t.DeviceToken)
+			cleanToken := strings.TrimSpace(t.DeviceToken)
+			if cleanToken != "" {
+				targetTokens = append(targetTokens, cleanToken)
 			}
 		}
 	}
 
 	if len(targetTokens) == 0 {
-		return nil, nil, fmt.Errorf("no valid device tokens available for user %s", req.UserID)
+		slog.Info("No valid device tokens available for user, ignoring push notification",
+			slog.String("user_id", userID),
+		)
+		return nil, nil, nil
 	}
 
 	var firstNotif *Notification

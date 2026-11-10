@@ -50,7 +50,7 @@ type Notification struct {
 	Title       string             `json:"title"`
 	Body        string             `json:"body"`
 	Recipient   string             `json:"recipient"` // Email address, FCM token, or phone number
-	Payload     json.RawMessage    `json:"payload,omitempty"`
+	Payload     json.RawMessage    `json:"payload,omitempty" swaggertype:"object"`
 	RetryCount  int                `json:"retry_count"`
 	MaxRetries  int                `json:"max_retries"`
 	LastError   string             `json:"last_error,omitempty"`

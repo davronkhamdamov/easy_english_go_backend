@@ -15,12 +15,24 @@ func NewHandler(service Service) *Handler {
 	return &Handler{service: service}
 }
 
-func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/audit/logs", h.HandleListLogs)
-	mux.HandleFunc("POST /api/v1/audit/logs", h.HandleRecordLog)
-	mux.HandleFunc("GET /api/v1/health/system", h.HandleSystemHealth)
-	mux.HandleFunc("GET /api/v1/admin/dashboard/stats", h.HandleDashboardStats)
-	mux.HandleFunc("GET /api/v1/admin/sidebar/stats", h.HandleSidebarStats)
+func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMiddleware ...func(http.Handler) http.Handler) {
+	var mw func(http.Handler) http.Handler
+	if len(authMiddleware) > 0 && authMiddleware[0] != nil {
+		mw = authMiddleware[0]
+	}
+
+	wrap := func(hf http.HandlerFunc) http.Handler {
+		if mw != nil {
+			return mw(hf)
+		}
+		return hf
+	}
+
+	mux.Handle("GET /api/v1/audit/logs", wrap(h.HandleListLogs))
+	mux.Handle("POST /api/v1/audit/logs", wrap(h.HandleRecordLog))
+	mux.Handle("GET /api/v1/health/system", wrap(h.HandleSystemHealth))
+	mux.Handle("GET /api/v1/admin/dashboard/stats", wrap(h.HandleDashboardStats))
+	mux.Handle("GET /api/v1/admin/sidebar/stats", wrap(h.HandleSidebarStats))
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
@@ -33,6 +45,17 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+// HandleListLogs retrieves paginated administrative audit logs.
+// @Summary      List audit logs
+// @Description  Retrieve paginated administrative audit trail logs
+// @Tags         Audit
+// @Produce      json
+// @Security     BearerAuth
+// @Param        limit   query     int  false  "Limit"
+// @Param        offset  query     int  false  "Offset"
+// @Success      200     {object}  map[string]any
+// @Failure      500     {object}  map[string]string
+// @Router       /api/v1/audit/logs [get]
 func (h *Handler) HandleListLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -54,6 +77,17 @@ func (h *Handler) HandleListLogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// HandleRecordLog records a new audit event.
+// @Summary      Record audit log
+// @Description  Record a new administrative audit log event
+// @Tags         Audit
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      CreateAuditLogRequest  true  "Audit log payload"
+// @Success      201      {object}  AuditLog
+// @Failure      400      {object}  map[string]string
+// @Router       /api/v1/audit/logs [post]
 func (h *Handler) HandleRecordLog(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -76,6 +110,13 @@ func (h *Handler) HandleRecordLog(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleSystemHealth aggregates live telemetry metrics for microservices.
+// @Summary      Get microservices health status
+// @Description  Aggregate live health and latency metrics across backend microservices and databases
+// @Tags         System
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  map[string]any
+// @Router       /api/v1/health/system [get]
 func (h *Handler) HandleSystemHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -134,6 +175,13 @@ func (h *Handler) HandleSystemHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleDashboardStats aggregates platform dashboard overview metrics.
+// @Summary      Get admin dashboard metrics
+// @Description  Retrieve platform-wide telemetry metrics for admin dashboard
+// @Tags         Admin Dashboard
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  map[string]any
+// @Router       /api/v1/admin/dashboard/stats [get]
 func (h *Handler) HandleDashboardStats(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -155,6 +203,13 @@ func (h *Handler) HandleDashboardStats(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleSidebarStats handles GET /api/v1/admin/sidebar/stats and returns live menu badges and sidebar telemetry.
+// @Summary      Get admin sidebar stats
+// @Description  Retrieve live menu badge counts and sidebar telemetry
+// @Tags         Admin Dashboard
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  map[string]any
+// @Router       /api/v1/admin/sidebar/stats [get]
 func (h *Handler) HandleSidebarStats(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")

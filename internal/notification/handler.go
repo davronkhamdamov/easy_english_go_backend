@@ -2,6 +2,7 @@ package notification
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,18 +23,30 @@ func NewHandler(service Service, queue *QueueWorker) *Handler {
 }
 
 // RegisterRoutes registers HTTP endpoints with a standard net/http ServeMux or router.
-func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/notifications", h.HandleListAllNotifications)
-	mux.HandleFunc("POST /api/v1/notifications/email", h.HandleSendEmail)
-	mux.HandleFunc("POST /api/v1/notifications/push", h.HandleSendPush)
-	mux.HandleFunc("POST /api/v1/notifications/devices", h.HandleRegisterDeviceToken)
-	mux.HandleFunc("GET /api/v1/notifications/devices/{id}", h.HandleGetUserDeviceTokens)
-	mux.HandleFunc("POST /api/v1/notifications", h.HandleCreateNotification)
-	mux.HandleFunc("GET /api/v1/notifications/{id}", h.HandleGetNotificationOrUser)
-	mux.HandleFunc("POST /api/v1/notifications/{id}/cancel", h.HandleCancelNotification)
-	mux.HandleFunc("GET /api/v1/queue/tasks/{id}", h.HandleGetJobTask)
-	mux.HandleFunc("GET /api/v1/queue/stats", h.HandleGetQueueStats)
-	mux.HandleFunc("POST /api/v1/queue/dlq/retry", h.HandleRetryDLQTask)
+func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMiddleware ...func(http.Handler) http.Handler) {
+	var mw func(http.Handler) http.Handler
+	if len(authMiddleware) > 0 && authMiddleware[0] != nil {
+		mw = authMiddleware[0]
+	}
+
+	wrap := func(hf http.HandlerFunc) http.Handler {
+		if mw != nil {
+			return mw(hf)
+		}
+		return hf
+	}
+
+	mux.Handle("GET /api/v1/notifications", wrap(h.HandleListAllNotifications))
+	mux.Handle("POST /api/v1/notifications/email", wrap(h.HandleSendEmail))
+	mux.Handle("POST /api/v1/notifications/push", wrap(h.HandleSendPush))
+	mux.Handle("POST /api/v1/notifications/devices", wrap(h.HandleRegisterDeviceToken))
+	mux.Handle("GET /api/v1/notifications/devices/{id}", wrap(h.HandleGetUserDeviceTokens))
+	mux.Handle("POST /api/v1/notifications", wrap(h.HandleCreateNotification))
+	mux.Handle("GET /api/v1/notifications/{id}", wrap(h.HandleGetNotificationOrUser))
+	mux.Handle("POST /api/v1/notifications/{id}/cancel", wrap(h.HandleCancelNotification))
+	mux.Handle("GET /api/v1/queue/tasks/{id}", wrap(h.HandleGetJobTask))
+	mux.Handle("GET /api/v1/queue/stats", wrap(h.HandleGetQueueStats))
+	mux.Handle("POST /api/v1/queue/dlq/retry", wrap(h.HandleRetryDLQTask))
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
@@ -47,6 +60,16 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 // HandleSendEmail handles POST requests to queue email notifications.
+// @Summary      Send email notification
+// @Description  Queue an email notification job into the Redis async pipeline
+// @Tags         Notifications
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      SendEmailRequest  true  "Email notification request"
+// @Success      202      {object}  map[string]any
+// @Failure      400      {object}  map[string]string
+// @Router       /api/v1/notifications/email [post]
 func (h *Handler) HandleSendEmail(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -73,6 +96,17 @@ func (h *Handler) HandleSendEmail(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleSendPush handles POST requests to queue push notifications.
+// @Summary      Send push notification
+// @Description  Queue an APNs or FCM push notification job. If user has no registered device tokens, the notification is ignored gracefully.
+// @Tags         Notifications
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      SendPushRequest  true  "Push notification request"
+// @Success      200      {object}  map[string]any
+// @Success      202      {object}  map[string]any
+// @Failure      400      {object}  map[string]string
+// @Router       /api/v1/notifications/push [post]
 func (h *Handler) HandleSendPush(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -91,6 +125,21 @@ func (h *Handler) HandleSendPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if notif == nil && task == nil {
+		msg := "push notification ignored: no registered device tokens found"
+		if req.UserID != "" {
+			msg = fmt.Sprintf("push notification ignored: no registered device tokens found for user %s", req.UserID)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"message":      msg,
+			"status":       "ignored",
+			"user_id":      req.UserID,
+			"notification": nil,
+			"task":         nil,
+		})
+		return
+	}
+
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"message":      "push notification queued successfully",
 		"notification": notif,
@@ -99,6 +148,16 @@ func (h *Handler) HandleSendPush(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleRegisterDeviceToken handles POST /api/v1/notifications/devices.
+// @Summary      Register device notification token
+// @Description  Register push notification device token for a given user
+// @Tags         Notifications
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      RegisterDeviceTokenRequest  true  "Device registration payload"
+// @Success      200      {object}  map[string]string
+// @Failure      400      {object}  map[string]string
+// @Router       /api/v1/notifications/devices [post]
 func (h *Handler) HandleRegisterDeviceToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -121,7 +180,17 @@ func (h *Handler) HandleRegisterDeviceToken(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// HandleGetUserDeviceTokens handles GET /api/v1/notifications/devices/{userID}.
+// HandleGetUserDeviceTokens handles GET /api/v1/notifications/devices/{id}.
+// @Summary      Get user device tokens
+// @Description  Retrieve active push notification device tokens for user ID
+// @Tags         Notifications
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path      string  true  "User ID"
+// @Success      200  {object}  map[string]any
+// @Failure      400  {object}  map[string]string
+// @Failure      500  {object}  map[string]string
+// @Router       /api/v1/notifications/devices/{id} [get]
 func (h *Handler) HandleGetUserDeviceTokens(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -154,6 +223,16 @@ func (h *Handler) HandleGetUserDeviceTokens(w http.ResponseWriter, r *http.Reque
 
 
 // HandleCreateNotification handles generic notification enqueue requests.
+// @Summary      Create notification
+// @Description  Create and enqueue a new notification
+// @Tags         Notifications
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      CreateNotificationRequest  true  "Create notification payload"
+// @Success      202      {object}  map[string]any
+// @Failure      400      {object}  map[string]string
+// @Router       /api/v1/notifications [post]
 func (h *Handler) HandleCreateNotification(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -172,6 +251,21 @@ func (h *Handler) HandleCreateNotification(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if notif == nil && task == nil {
+		msg := "notification ignored: no registered device tokens found"
+		if req.UserID != "" {
+			msg = fmt.Sprintf("notification ignored: no registered device tokens found for user %s", req.UserID)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"message":      msg,
+			"status":       "ignored",
+			"user_id":      req.UserID,
+			"notification": nil,
+			"task":         nil,
+		})
+		return
+	}
+
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"message":      "notification queued successfully",
 		"notification": notif,
@@ -180,6 +274,18 @@ func (h *Handler) HandleCreateNotification(w http.ResponseWriter, r *http.Reques
 }
 
 // HandleGetNotificationOrUser handles GET /api/v1/notifications/{id} or /api/v1/notifications/user/{userID}.
+// @Summary      Get notification details
+// @Description  Retrieve notification record by ID or list notifications for user
+// @Tags         Notifications
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id     path      string  true   "Notification ID or user/{userID}"
+// @Param        limit  query     int     false  "Limit pagination"
+// @Param        offset query     int     false  "Offset pagination"
+// @Success      200    {object}  Notification
+// @Failure      400    {object}  map[string]string
+// @Failure      404    {object}  map[string]string
+// @Router       /api/v1/notifications/{id} [get]
 func (h *Handler) HandleGetNotificationOrUser(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/notifications/")
 
@@ -221,6 +327,15 @@ func (h *Handler) HandleGetNotificationOrUser(w http.ResponseWriter, r *http.Req
 }
 
 // HandleCancelNotification handles POST /api/v1/notifications/{id}/cancel.
+// @Summary      Cancel notification
+// @Description  Cancel pending notification by ID
+// @Tags         Notifications
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path      string  true  "Notification ID"
+// @Success      200  {object}  map[string]string
+// @Failure      400  {object}  map[string]string
+// @Router       /api/v1/notifications/{id}/cancel [post]
 func (h *Handler) HandleCancelNotification(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1/notifications/")
 	id := strings.TrimSuffix(path, "/cancel")
@@ -242,6 +357,16 @@ func (h *Handler) HandleCancelNotification(w http.ResponseWriter, r *http.Reques
 }
 
 // HandleGetJobTask handles GET /api/v1/queue/tasks/{id}.
+// @Summary      Get queue job task
+// @Description  Inspect background job task execution details by ID
+// @Tags         Queue
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path      string  true  "Task ID"
+// @Success      200  {object}  JobTask
+// @Failure      400  {object}  map[string]string
+// @Failure      404  {object}  map[string]string
+// @Router       /api/v1/queue/tasks/{id} [get]
 func (h *Handler) HandleGetJobTask(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/v1/queue/tasks/")
 	if id == "" {
@@ -259,6 +384,15 @@ func (h *Handler) HandleGetJobTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleGetQueueStats handles GET /api/v1/queue/stats.
+// @Summary      Get queue telemetry statistics
+// @Description  Retrieve current active, scheduled, and dead-letter queue metrics
+// @Tags         Queue
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200  {object}  map[string]any
+// @Failure      500  {object}  map[string]string
+// @Failure      533  {object}  map[string]string
+// @Router       /api/v1/queue/stats [get]
 func (h *Handler) HandleGetQueueStats(w http.ResponseWriter, r *http.Request) {
 	if h.queue == nil {
 		writeError(w, http.StatusServiceUnavailable, "queue worker not initialized")
@@ -279,6 +413,16 @@ func (h *Handler) HandleGetQueueStats(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleListAllNotifications handles GET /api/v1/notifications.
+// @Summary      List all notifications
+// @Description  Retrieve paginated list of all system notifications
+// @Tags         Notifications
+// @Produce      json
+// @Security     BearerAuth
+// @Param        limit   query     int  false  "Limit"
+// @Param        offset  query     int  false  "Offset"
+// @Success      200     {object}  map[string]any
+// @Failure      500     {object}  map[string]string
+// @Router       /api/v1/notifications [get]
 func (h *Handler) HandleListAllNotifications(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -301,6 +445,16 @@ func (h *Handler) HandleListAllNotifications(w http.ResponseWriter, r *http.Requ
 }
 
 // HandleRetryDLQTask handles POST /api/v1/queue/dlq/retry.
+// @Summary      Retry Dead Letter Queue (DLQ) task
+// @Description  Replay a failed job task from Dead Letter Queue
+// @Tags         Queue
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request  body      map[string]string  true  "Task ID payload (task_id)"
+// @Success      200      {object}  map[string]any
+// @Failure      400      {object}  map[string]string
+// @Router       /api/v1/queue/dlq/retry [post]
 func (h *Handler) HandleRetryDLQTask(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")

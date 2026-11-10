@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	httpSwagger "github.com/swaggo/http-swagger/v2"
+
 	"easy/internal/audit"
 	"easy/internal/notification"
 	"easy/internal/user"
@@ -161,7 +163,7 @@ func (r *Router) SetupRoutes() http.Handler {
 	_ = queueWorker.Start(context.Background())
 
 	notifHandler := notification.NewHandler(notifService, queueWorker)
-	notifHandler.RegisterRoutes(r.Mux)
+	notifHandler.RegisterRoutes(r.Mux, r.JWTAuthMiddleware)
 
 	// 2. User Authentication & Identity Domain Service & Handlers
 	userService := user.NewUserService(userRepo, user.DefaultServiceConfig(r.Config.JWTSecret), notifService)
@@ -172,7 +174,7 @@ func (r *Router) SetupRoutes() http.Handler {
 	auditRepo := audit.NewMemoryRepository()
 	auditService := audit.NewAuditService(auditRepo)
 	auditHandler := audit.NewHandler(auditService)
-	auditHandler.RegisterRoutes(r.Mux)
+	auditHandler.RegisterRoutes(r.Mux, r.JWTAuthMiddleware)
 
 	// 4. Reverse Proxy for Upstream Educational & AI Microservices (Django DRF / AI Engine)
 	proxyHandler := NewProxyHandler(r.Logger)
@@ -181,6 +183,11 @@ func (r *Router) SetupRoutes() http.Handler {
 	// Gateway Infrastructure Endpoints
 	r.Mux.HandleFunc("GET /health", r.handleHealthCheck)
 	r.Mux.HandleFunc("GET /api/v1/ping", r.handlePing)
+
+	// Swagger UI Documentation Endpoint
+	r.Mux.Handle("/swagger/", httpSwagger.Handler(
+		httpSwagger.URL("/swagger/doc.json"),
+	))
 
 	// Global Middleware Pipeline (Outer to Inner: Request Logging -> CORS -> Rate Limiting)
 	var handler http.Handler = r.Mux
@@ -399,7 +406,16 @@ func (r *Router) OptionalJWTAuthMiddleware(next http.Handler) http.Handler {
 		if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
 			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
 			claims, err := r.verifyJWT(tokenStr)
-			if err == nil && claims != nil {
+			if err != nil {
+				r.Logger.Warn("optional jwt auth failed with invalid/expired token", slog.String("error", err.Error()))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error": fmt.Sprintf("Unauthorized: %v", err),
+				})
+				return
+			}
+			if claims != nil {
 				ctx := req.Context()
 				ctx = context.WithValue(ctx, UserIDKey, claims.Sub)
 				ctx = context.WithValue(ctx, UserRoleKey, claims.Role)
@@ -513,6 +529,13 @@ func GenerateJWT(userID, role, secret string, duration time.Duration) (string, e
 
 // --- Handler Functions ---
 
+// handleHealthCheck returns system health and status.
+// @Summary      Health check
+// @Description  Check API Gateway service health and environment
+// @Tags         System
+// @Produce      json
+// @Success      200  {object}  map[string]interface{}
+// @Router       /health [get]
 func (r *Router) handleHealthCheck(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -523,6 +546,13 @@ func (r *Router) handleHealthCheck(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+// handlePing returns a simple pong response.
+// @Summary      Ping gateway
+// @Description  Basic ping endpoint to test server response
+// @Tags         System
+// @Produce      json
+// @Success      200  {object}  map[string]string
+// @Router       /api/v1/ping [get]
 func (r *Router) handlePing(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

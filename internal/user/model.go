@@ -101,6 +101,13 @@ type RefreshTokenRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+// UserRegisterDeviceTokenRequest holds payload for device token registration.
+type UserRegisterDeviceTokenRequest struct {
+	DeviceToken string `json:"device_token"`
+	FCMToken    string `json:"fcm_token,omitempty"`
+	Platform    string `json:"platform"`
+}
+
 // UserResponse is the safe public representation of a User model.
 type UserResponse struct {
 	ID               string    `json:"id"`

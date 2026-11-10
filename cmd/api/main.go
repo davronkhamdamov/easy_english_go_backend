@@ -12,8 +12,29 @@ import (
 	"strings"
 	"syscall"
 
+	_ "easy/docs"
 	"easy/internal/server"
 )
+
+// @title           Easy English API Gateway
+// @version         1.0
+// @description     High-performance API Gateway and Backend Services for Easy English Platform.
+// @termsOfService  http://swagger.io/terms/
+
+// @contact.name   Easy English API Support
+// @contact.email  support@easyenglish.com
+
+// @license.name  Apache 2.0
+// @license.url   http://www.apache.org/licenses/LICENSE-2.0.html
+
+// @host      localhost:8080
+// @BasePath  /
+
+// @securityDefinitions.apikey BearerAuth
+// @in header
+// @name Authorization
+// @description Type 'Bearer ' followed by a valid JWT token.
+
 
 func main() {
 	// Automatically load .env file if present in workspace root

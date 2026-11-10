@@ -7,13 +7,16 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strings"
 )
 
 // ProxyHandler manages reverse proxy forwarding to upstream educational and AI microservice engines (e.g. Django DRF backend).
 type ProxyHandler struct {
-	targetURL *url.URL
-	proxy     *httputil.ReverseProxy
-	logger    *slog.Logger
+	targetURL   *url.URL
+	proxy       *httputil.ReverseProxy
+	aiTargetURL *url.URL
+	aiProxy     *httputil.ReverseProxy
+	logger      *slog.Logger
 }
 
 // NewProxyHandler creates a ProxyHandler instance initialized from environment configuration.
@@ -79,10 +82,23 @@ func NewProxyHandler(logger *slog.Logger) *ProxyHandler {
 		}
 	}
 
+	// AI Engine upstream (port 8001)
+	aiURLStr := os.Getenv("AI_ENGINE_URL")
+	if aiURLStr == "" {
+		aiURLStr = "http://127.0.0.1:8001"
+	}
+	aiTarget, _ := url.Parse(aiURLStr)
+	var aiRevProxy *httputil.ReverseProxy
+	if aiTarget != nil {
+		aiRevProxy = httputil.NewSingleHostReverseProxy(aiTarget)
+	}
+
 	return &ProxyHandler{
-		targetURL: target,
-		proxy:     revProxy,
-		logger:    logger,
+		targetURL:   target,
+		proxy:       revProxy,
+		aiTargetURL: aiTarget,
+		aiProxy:     aiRevProxy,
+		logger:      logger,
 	}
 }
 
@@ -97,6 +113,10 @@ func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http
 		"/api/v1/vocabulary",
 		"/api/v1/wordbank/",
 		"/api/v1/wordbank",
+		"/api/v1/word-bank/",
+		"/api/v1/word-bank",
+		"/api/v1/word_bank/",
+		"/api/v1/word_bank",
 		"/api/v1/grammar/",
 		"/api/v1/grammar",
 		"/api/v1/reading/",
@@ -119,6 +139,12 @@ func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http
 		"/api/v1/content-recommendations",
 		"/api/v1/learning-path/",
 		"/api/v1/learning-path",
+		"/api/v1/daily-quest/",
+		"/api/v1/daily-quest",
+		"/api/v1/daily_quest/",
+		"/api/v1/daily_quest",
+		"/api/v1/motivation/",
+		"/api/v1/motivation",
 		"/api/v1/search/",
 		"/api/v1/search",
 		"/api/v1/analytics/",
@@ -139,6 +165,13 @@ func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http
 
 // ServeProxy forwards requests to the upstream Django backend or returns 503 if not configured.
 func (h *ProxyHandler) ServeProxy(w http.ResponseWriter, r *http.Request) {
+	// If the request is for AI Engine (/api/v1/ai/...)
+	if strings.HasPrefix(r.URL.Path, "/api/v1/ai") && h.aiProxy != nil {
+		h.aiProxy.ServeHTTP(w, r)
+		return
+	}
+
+	// Otherwise, forward to Django
 	if h.proxy != nil && h.targetURL != nil {
 		h.proxy.ServeHTTP(w, r)
 		return
