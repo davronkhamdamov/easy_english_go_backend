@@ -105,6 +105,8 @@ func NewProxyHandler(logger *slog.Logger) *ProxyHandler {
 // RegisterRoutes registers all educational & AI reverse proxy routes onto http.ServeMux.
 func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http.Handler) http.Handler) {
 	routes := []string{
+		"/api/v1/chatgpt-practice/",
+		"/api/v1/chatgpt-practice",
 		"/api/v1/content/",
 		"/api/v1/content",
 		"/api/v1/assessment/",
@@ -131,6 +133,10 @@ func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http
 		"/api/v1/placement",
 		"/api/v1/mock_exam/",
 		"/api/v1/mock_exam",
+		"/api/v1/mock-exam/",
+		"/api/v1/mock-exam",
+		"/api/v1/mock-results/",
+		"/api/v1/mock-results",
 		"/api/v1/curriculum/",
 		"/api/v1/curriculum",
 		"/api/v1/recommendations/",
@@ -149,6 +155,8 @@ func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http
 		"/api/v1/search",
 		"/api/v1/analytics/",
 		"/api/v1/analytics",
+		"/api/v1/dashboard/",
+		"/api/v1/dashboard",
 		"/api/v1/subscriptions/",
 		"/api/v1/subscriptions",
 		"/api/v1/practice/",
