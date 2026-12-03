@@ -32,82 +32,6 @@ type User struct {
 	LastLoginAt  time.Time `json:"last_login_at,omitempty"`
 }
 
-// UserSession represents an active user login session / refresh token binding.
-type UserSession struct {
-	ID           string    `json:"id"`
-	UserID       string    `json:"user_id"`
-	RefreshToken string    `json:"refresh_token"`
-	UserAgent    string    `json:"user_agent,omitempty"`
-	ClientIP     string    `json:"client_ip,omitempty"`
-	IsRevoked    bool      `json:"is_revoked"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	CreatedAt    time.Time `json:"created_at"`
-}
-
-// DTOs for HTTP payloads
-
-// RegisterRequest holds fields required for user registration.
-type RegisterRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	FullName string `json:"full_name"`
-}
-
-// LoginRequest holds fields required for user authentication.
-type LoginRequest struct {
-	Email       string `json:"email"`
-	Password    string `json:"password"`
-	DeviceToken string `json:"device_token,omitempty"`
-	FCMToken    string `json:"fcm_token,omitempty"`
-}
-
-// CreateProfileRequest holds fields for initial profile setup.
-type CreateProfileRequest struct {
-	FullName  string `json:"full_name"`
-	Bio       string `json:"bio,omitempty"`
-	AvatarURL string `json:"avatar_url,omitempty"`
-	Role      string `json:"role,omitempty"`
-}
-
-// UpdateProfileRequest holds fields allowed for profile updates.
-type UpdateProfileRequest struct {
-	FullName  string `json:"full_name"`
-	Bio       string `json:"bio"`
-	AvatarURL string `json:"avatar_url"`
-}
-
-// AdminCreateUserRequest holds fields for admin user creation.
-type AdminCreateUserRequest struct {
-	Email     string `json:"email"`
-	Password  string `json:"password,omitempty"`
-	FullName  string `json:"full_name"`
-	Role      string `json:"role"`
-	Status    string `json:"status"`
-	AvatarURL string `json:"avatar_url,omitempty"`
-}
-
-// AdminUpdateUserRequest holds fields for admin user updates.
-type AdminUpdateUserRequest struct {
-	Email     string `json:"email,omitempty"`
-	FullName  string `json:"full_name,omitempty"`
-	Role      string `json:"role,omitempty"`
-	Status    string `json:"status,omitempty"`
-	AvatarURL string `json:"avatar_url,omitempty"`
-	IsActive  *bool  `json:"is_active,omitempty"`
-}
-
-// RefreshTokenRequest holds the refresh token for issuing a new access token.
-type RefreshTokenRequest struct {
-	RefreshToken string `json:"refresh_token"`
-}
-
-// UserRegisterDeviceTokenRequest holds payload for device token registration.
-type UserRegisterDeviceTokenRequest struct {
-	DeviceToken string `json:"device_token"`
-	FCMToken    string `json:"fcm_token,omitempty"`
-	Platform    string `json:"platform"`
-}
-
 // UserResponse is the safe public representation of a User model.
 type UserResponse struct {
 	ID               string    `json:"id"`
@@ -149,19 +73,6 @@ func (u *User) ToResponse() *UserResponse {
 		LastLoginAt: u.LastLoginAt,
 	}
 }
-
-// AuthResponse represents the successful login/registration payload.
-type AuthResponse struct {
-	User         *UserResponse `json:"user"`
-	AccessToken  string        `json:"access_token"`
-	RefreshToken string        `json:"refresh_token"`
-	TokenType    string        `json:"token_type"`
-	ExpiresIn    int64         `json:"expires_in"` // Token lifetime in seconds
-	FCMToken     string        `json:"fcm_token,omitempty"`
-	DeviceToken  string        `json:"device_token,omitempty"`
-}
-
-// Domain Interfaces
 
 // UserRepository defines the persistence contract for user data in PostgreSQL.
 type UserRepository interface {

@@ -54,6 +54,8 @@ func TestGatewayHealthAndPingEndpoints(t *testing.T) {
 }
 
 func TestEducationalProxyRoutes_UnconfiguredUpstream(t *testing.T) {
+	t.Setenv("DJANGO_BACKEND_URL", "")
+	t.Setenv("DJANGO_SERVICE_URL", "")
 	cfg := DefaultConfig()
 	router := NewRouter(cfg, nil)
 	handler := router.SetupRoutes()

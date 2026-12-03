@@ -104,70 +104,43 @@ func NewProxyHandler(logger *slog.Logger) *ProxyHandler {
 
 // RegisterRoutes registers all educational & AI reverse proxy routes onto http.ServeMux.
 func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http.Handler) http.Handler) {
-	routes := []string{
-		"/api/v1/chatgpt-practice/",
+	paths := []string{
 		"/api/v1/chatgpt-practice",
-		"/api/v1/content/",
 		"/api/v1/content",
-		"/api/v1/assessment/",
 		"/api/v1/assessment",
-		"/api/v1/vocabulary/",
 		"/api/v1/vocabulary",
-		"/api/v1/wordbank/",
 		"/api/v1/wordbank",
-		"/api/v1/word-bank/",
 		"/api/v1/word-bank",
-		"/api/v1/word_bank/",
 		"/api/v1/word_bank",
-		"/api/v1/grammar/",
 		"/api/v1/grammar",
-		"/api/v1/reading/",
 		"/api/v1/reading",
-		"/api/v1/listening/",
 		"/api/v1/listening",
-		"/api/v1/speaking/",
 		"/api/v1/speaking",
-		"/api/v1/writing/",
 		"/api/v1/writing",
-		"/api/v1/placement/",
 		"/api/v1/placement",
-		"/api/v1/mock_exam/",
 		"/api/v1/mock_exam",
-		"/api/v1/mock-exam/",
 		"/api/v1/mock-exam",
-		"/api/v1/mock-results/",
 		"/api/v1/mock-results",
-		"/api/v1/curriculum/",
 		"/api/v1/curriculum",
-		"/api/v1/recommendations/",
 		"/api/v1/recommendations",
-		"/api/v1/content-recommendations/",
 		"/api/v1/content-recommendations",
-		"/api/v1/learning-path/",
 		"/api/v1/learning-path",
-		"/api/v1/daily-quest/",
 		"/api/v1/daily-quest",
-		"/api/v1/daily_quest/",
 		"/api/v1/daily_quest",
-		"/api/v1/motivation/",
 		"/api/v1/motivation",
-		"/api/v1/search/",
 		"/api/v1/search",
-		"/api/v1/analytics/",
 		"/api/v1/analytics",
-		"/api/v1/dashboard/",
 		"/api/v1/dashboard",
-		"/api/v1/subscriptions/",
 		"/api/v1/subscriptions",
-		"/api/v1/practice/",
 		"/api/v1/practice",
-		"/api/v1/ai/",
 		"/api/v1/ai",
 	}
 
 	proxyFunc := optionalAuth(http.HandlerFunc(h.ServeProxy))
-	for _, route := range routes {
-		mux.Handle(route, proxyFunc)
+	// Match both the exact path and its subtree without a gateway slash redirect.
+	for _, path := range paths {
+		mux.Handle(path+"/", proxyFunc)
+		mux.Handle(path, proxyFunc)
 	}
 }
 
