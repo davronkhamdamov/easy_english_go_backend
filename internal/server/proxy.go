@@ -46,6 +46,7 @@ func NewProxyHandler(logger *slog.Logger) *ProxyHandler {
 					req.Header.Del("X-User-ID")
 					req.Header.Del("X-User-Role")
 					req.Header.Del("X-User-Roles")
+					req.Header.Del("X-Easy-English-OAuth-Gateway")
 
 					// 2. Propagate X-Request-ID
 					reqID, _ := req.Context().Value(RequestIDKey).(string)
@@ -59,6 +60,9 @@ func NewProxyHandler(logger *slog.Logger) *ProxyHandler {
 					// 3. Forward verified identity context from Go authentication middleware
 					if userID, ok := req.Context().Value(UserIDKey).(string); ok && userID != "" {
 						req.Header.Set("X-User-ID", userID)
+						if req.URL.Path == "/api/v1/chatgpt-practice/oauth/approve/" {
+							req.Header.Set("X-Easy-English-OAuth-Gateway", os.Getenv("EASY_ENGLISH_OAUTH_GATEWAY_SECRET"))
+						}
 					}
 					if role, ok := req.Context().Value(UserRoleKey).(string); ok && role != "" {
 						req.Header.Set("X-User-Roles", role)
@@ -105,7 +109,9 @@ func NewProxyHandler(logger *slog.Logger) *ProxyHandler {
 // RegisterRoutes registers all educational & AI reverse proxy routes onto http.ServeMux.
 func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http.Handler) http.Handler) {
 	paths := []string{
+		"/api/v1/telegram-membership",
 		"/api/v1/chatgpt-practice",
+		"/api/v1/sentence-builder",
 		"/api/v1/content",
 		"/api/v1/assessment",
 		"/api/v1/vocabulary",
@@ -137,6 +143,7 @@ func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http
 	}
 
 	proxyFunc := optionalAuth(http.HandlerFunc(h.ServeProxy))
+	mux.Handle("GET /.well-known/oauth-authorization-server", proxyFunc)
 	// Match both the exact path and its subtree without a gateway slash redirect.
 	for _, path := range paths {
 		mux.Handle(path+"/", proxyFunc)
