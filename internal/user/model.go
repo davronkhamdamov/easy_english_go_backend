@@ -18,18 +18,19 @@ var (
 
 // User represents the core user authentication identity model.
 type User struct {
-	ID           string    `json:"id"`
-	Email        string    `json:"email"`
-	PasswordHash string    `json:"-"`
-	FullName     string    `json:"full_name"`
-	Bio          string    `json:"bio,omitempty"`
-	AvatarURL    string    `json:"avatar_url,omitempty"`
-	Role         string    `json:"role"`
-	Status       string    `json:"status"` // active, pending, suspended
-	IsActive     bool      `json:"is_active"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	LastLoginAt  time.Time `json:"last_login_at,omitempty"`
+	ID              string    `json:"id"`
+	Email           string    `json:"email"`
+	PasswordHash    string    `json:"-"`
+	FirebaseSubject string    `json:"-"`
+	FullName        string    `json:"full_name"`
+	Bio             string    `json:"bio,omitempty"`
+	AvatarURL       string    `json:"avatar_url,omitempty"`
+	Role            string    `json:"role"`
+	Status          string    `json:"status"` // active, pending, suspended
+	IsActive        bool      `json:"is_active"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	LastLoginAt     time.Time `json:"last_login_at,omitempty"`
 }
 
 // UserResponse is the safe public representation of a User model.

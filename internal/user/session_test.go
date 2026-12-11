@@ -30,13 +30,15 @@ func TestSessionRoutesRefreshAndLogout(t *testing.T) {
 	}
 	login := serveUserRequest(t, mux, http.MethodPost, "/api/v1/auth/login", "",
 		`{"email":"session@example.com","password":"password123","fcm_token":"legacy-device"}`, http.StatusOK)
+	if strings.Contains(login.Body.String(), "legacy-device") {
+		t.Fatal("login returned the supplied device token")
+	}
 	var loggedIn AuthResponse
 	if err := json.NewDecoder(login.Body).Decode(&loggedIn); err != nil {
 		t.Fatal(err)
 	}
-	if loggedIn.User.ID != registered.User.ID || loggedIn.RefreshToken == "" || loggedIn.RefreshToken == registered.RefreshToken ||
-		loggedIn.FCMToken != "legacy-device" || loggedIn.DeviceToken != "legacy-device" {
-		t.Fatalf("login returned unexpected identity, session, or device fields")
+	if loggedIn.User.ID != registered.User.ID || loggedIn.RefreshToken == "" || loggedIn.RefreshToken == registered.RefreshToken {
+		t.Fatal("login returned unexpected identity or session fields")
 	}
 	stored, err := repo.GetSessionByRefreshToken(ctx, loggedIn.RefreshToken)
 	if err != nil || stored.UserID != loggedIn.User.ID || stored.UserAgent != "user-http-test" {
@@ -57,26 +59,20 @@ func TestSessionRoutesRefreshAndLogout(t *testing.T) {
 		t.Fatal("refresh did not preserve the session and access token settings")
 	}
 	serveUserRequest(t, mux, http.MethodGet, "/api/v1/users/me", refreshed.AccessToken, "", http.StatusOK)
-	queued, err := notifRepo.ListUserNotifications(ctx, loggedIn.User.ID, 10, 0)
-	if err != nil || len(queued) != 1 {
-		t.Fatalf("expected one queued push across login and refresh, got %d: %v", len(queued), err)
-	}
-	var push notification.PushPayload
-	if err := json.Unmarshal(queued[0].Payload, &push); err != nil || push.DeviceToken != "legacy-device" || push.Data["event"] != "user_login" {
-		t.Fatalf("unexpected login push payload: %+v, %v", push, err)
-	}
 	registeredDeviceLogin := serveUserRequest(t, mux, http.MethodPost, "/api/v1/auth/login", "",
 		`{"email":"session@example.com","password":"password123"}`, http.StatusOK)
-	var withoutDevice AuthResponse
-	if err := json.NewDecoder(registeredDeviceLogin.Body).Decode(&withoutDevice); err != nil {
-		t.Fatal(err)
+	if strings.Contains(registeredDeviceLogin.Body.String(), "legacy-device") {
+		t.Fatal("login returned a previously registered device token")
 	}
-	if withoutDevice.DeviceToken != "legacy-device" || withoutDevice.FCMToken != "legacy-device" {
-		t.Fatal("login without a device token did not return the registered device")
+	serveUserRequest(t, mux, http.MethodPost, "/api/v1/users/device-token", refreshed.AccessToken,
+		`{"device_token":"legacy-device","platform":"ios"}`, http.StatusOK)
+	devices, err = notifService.GetUserDeviceTokens(ctx, loggedIn.User.ID)
+	if err != nil || len(devices) != 1 || devices[0].DeviceToken != "legacy-device" || devices[0].Platform != "ios" {
+		t.Fatalf("device registration did not update the token: %v, %v", devices, err)
 	}
-	queued, err = notifRepo.ListUserNotifications(ctx, loggedIn.User.ID, 10, 0)
-	if err != nil || len(queued) != 2 {
-		t.Fatalf("expected a second push for the registered device, got %d: %v", len(queued), err)
+	queued, err := notifRepo.ListUserNotifications(ctx, loggedIn.User.ID, 10, 0)
+	if err != nil || len(queued) != 0 {
+		t.Fatalf("expected no pushes from login, refresh, or device registration, got %d: %v", len(queued), err)
 	}
 
 	for range 2 {

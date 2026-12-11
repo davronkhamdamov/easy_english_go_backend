@@ -123,54 +123,9 @@ func (h *Handler) HandleSystemHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	services := []map[string]any{
-		{
-			"name":       "Go Gateway API (:8080)",
-			"endpoint":   "/health",
-			"status":     "healthy",
-			"latencyMs":  8,
-			"uptimePct":  99.99,
-			"lastPingAt": time.Now().UTC().Format(time.RFC3339),
-		},
-		{
-			"name":       "Django Core Backend (:8001)",
-			"endpoint":   "/admin/",
-			"status":     "healthy",
-			"latencyMs":  18,
-			"uptimePct":  99.95,
-			"lastPingAt": time.Now().UTC().Format(time.RFC3339),
-		},
-		{
-			"name":       "AI Evaluation Engine (:8002)",
-			"endpoint":   "/v1/ai/docs",
-			"status":     "healthy",
-			"latencyMs":  45,
-			"uptimePct":  99.89,
-			"lastPingAt": time.Now().UTC().Format(time.RFC3339),
-		},
-		{
-			"name":       "PostgreSQL Database",
-			"endpoint":   "postgres://easy_postgres:5432",
-			"status":     "healthy",
-			"latencyMs":  3,
-			"uptimePct":  100.0,
-			"lastPingAt": time.Now().UTC().Format(time.RFC3339),
-		},
-		{
-			"name":       "Redis Queue Worker",
-			"endpoint":   "redis://easy_redis:6379",
-			"status":     "healthy",
-			"latencyMs":  1,
-			"uptimePct":  100.0,
-			"lastPingAt": time.Now().UTC().Format(time.RFC3339),
-		},
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
-		"services":    services,
-		"timestamp":   time.Now().UTC().Format(time.RFC3339),
-		"status":      "healthy",
-		"healthScore": 99.8,
+		"services": []any{}, "healthScore": nil, "status": "unavailable",
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
@@ -189,16 +144,10 @@ func (h *Handler) HandleDashboardStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"total_students":     148,
-		"active_users":       132,
-		"push_delivery_rate": 99.1,
-		"active_queue_len":   3,
-		"scheduled_queue":    12,
-		"dlq_len":            1,
-		"delivered_today":    1482,
-		"failed_today":       14,
-		"system_uptime_pct":  99.98,
-		"timestamp":          time.Now().UTC().Format(time.RFC3339),
+		"total_students": nil, "active_users": nil, "push_delivery_rate": nil,
+		"active_queue_len": nil, "scheduled_queue": nil, "dlq_len": nil,
+		"delivered_today": nil, "failed_today": nil, "system_uptime_pct": nil,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
@@ -216,28 +165,17 @@ func (h *Handler) HandleSidebarStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logs, _ := h.service.ListLogs(r.Context(), 1000, 0)
-	auditCount := len(logs)
-	if auditCount == 0 {
-		auditCount = 42
+	var auditCount any
+	badges := map[string]string{}
+	if logs, err := h.service.ListLogs(r.Context(), 1000, 0); err == nil && len(logs) < 1000 {
+		auditCount = len(logs)
+		badges["audit"] = strconv.Itoa(len(logs)) + " Logs"
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"total_users":            6,
-		"active_users":           5,
-		"pending_notifications":  2,
-		"system_status":          "healthy",
-		"practice_content_count": 24,
-		"audit_logs_count":       auditCount,
-		"app_version":            "v2.4",
-		"environment":            "production",
-		"badges": map[string]string{
-			"users":         "6 Users",
-			"notifications": "2 Queue",
-			"health":        "Healthy",
-			"content":       "24 Items",
-			"audit":         strconv.Itoa(auditCount) + " Logs",
-		},
+		"total_users": nil, "active_users": nil, "pending_notifications": nil,
+		"system_status": nil, "practice_content_count": nil, "audit_logs_count": auditCount,
+		"app_version": nil, "environment": nil, "badges": badges,
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	})
 }

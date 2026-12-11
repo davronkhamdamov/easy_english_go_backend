@@ -2,12 +2,18 @@ package user
 
 import (
 	"context"
+	"crypto"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -55,6 +61,9 @@ func (h *UserHandler) GoogleAuthHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if h.telegramMembership != nil && res.User != nil {
+		res.TelegramMembership = h.telegramMembership(r.Context(), res.User.ID, res.User.Role)
+	}
 	respondJSON(w, http.StatusOK, res)
 }
 
@@ -102,175 +111,168 @@ func (h *UserHandler) AppleAuthHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, res)
 }
 
-// GoogleTokenClaims represents payload returned by Google/Firebase OAuth.
+// GoogleTokenClaims contains the identity and validation fields for a Google or Firebase token.
 type GoogleTokenClaims struct {
-	Sub           string `json:"sub"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"email_verified"`
-	Name          string `json:"name"`
-	Picture       string `json:"picture"`
+	Sub           string          `json:"sub"`
+	Email         string          `json:"email"`
+	EmailVerified json.RawMessage `json:"email_verified"`
+	Name          string          `json:"name"`
+	Picture       string          `json:"picture"`
+	Issuer        string          `json:"iss"`
+	Audience      string          `json:"aud"`
+	ExpiresAt     int64           `json:"exp,string"`
 }
 
-// VerifyFirebaseOrGoogleToken verifies a Google OAuth or Firebase Auth ID Token.
+var providerHTTPClient = &http.Client{Timeout: 5 * time.Second}
+
 func VerifyFirebaseOrGoogleToken(ctx context.Context, idToken string) (*GoogleTokenClaims, error) {
-	if strings.TrimSpace(idToken) == "" {
-		return nil, errors.New("empty id_token payload")
+	if len(idToken) > 16384 {
+		return nil, ErrInvalidToken
 	}
-
-	// 1. Attempt verification via Google TokenInfo API
-	tokenInfoURL := fmt.Sprintf("https://oauth2.googleapis.com/tokeninfo?id_token=%s", idToken)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenInfoURL, nil)
-	if err == nil {
-		client := &http.Client{Timeout: 5 * time.Second}
-		resp, err := client.Do(req)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var claims GoogleTokenClaims
-				if err := json.NewDecoder(resp.Body).Decode(&claims); err == nil && claims.Email != "" {
-					return &claims, nil
-				}
-			}
-		}
-	}
-
-	// 2. Fallback: Parse Firebase JWT claims if token follows 3-part JWT standard
 	parts := strings.Split(idToken, ".")
-	if len(parts) == 3 {
-		payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err == nil {
-			var claims GoogleTokenClaims
-			if err := json.Unmarshal(payloadBytes, &claims); err == nil && claims.Email != "" {
-				return &claims, nil
-			}
-		}
+	if len(parts) != 3 {
+		return nil, ErrInvalidToken
 	}
-
-	// 3. Fallback for testing / dev mode tokens (e.g. test_token)
-	if strings.HasPrefix(idToken, "test_") || strings.HasPrefix(idToken, "mock_") {
-		return &GoogleTokenClaims{
-			Sub:           "google_dev_sub_12345",
-			Email:         "google_user@example.com",
-			EmailVerified: true,
-			Name:          "Google Test User",
-		}, nil
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, ErrInvalidToken
 	}
-
-	return nil, errors.New("invalid or expired Google/Firebase ID token")
+	var envelope struct {
+		Issuer string `json:"iss"`
+	}
+	if json.Unmarshal(payload, &envelope) != nil {
+		return nil, ErrInvalidToken
+	}
+	if strings.HasPrefix(envelope.Issuer, "https://securetoken.google.com/") {
+		return verifyFirebase(ctx, parts, payload)
+	}
+	audience := os.Getenv("GOOGLE_OAUTH_CLIENT_ID")
+	if audience == "" {
+		return nil, ErrInvalidToken
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://oauth2.googleapis.com/tokeninfo?"+url.Values{"id_token": {idToken}}.Encode(), nil)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	resp, err := providerHTTPClient.Do(req)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	defer resp.Body.Close()
+	var claims GoogleTokenClaims
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&claims) != nil ||
+		claims.Audience != audience || (claims.Issuer != "https://accounts.google.com" && claims.Issuer != "accounts.google.com") ||
+		claims.ExpiresAt <= time.Now().Unix() || claims.Sub == "" {
+		return nil, ErrInvalidToken
+	}
+	claims.Issuer = "https://accounts.google.com"
+	return &claims, nil
 }
 
-// GoogleLogin authenticates a user using a Firebase / Google OAuth ID token.
+func verifyFirebase(ctx context.Context, parts []string, payload []byte) (*GoogleTokenClaims, error) {
+	project := os.Getenv("FIREBASE_PROJECT_ID")
+	var claims struct {
+		GoogleTokenClaims
+		Exp      int64 `json:"exp"`
+		IssuedAt int64 `json:"iat"`
+		AuthTime int64 `json:"auth_time"`
+	}
+	now := time.Now().Unix()
+	if project == "" || json.Unmarshal(payload, &claims) != nil ||
+		claims.Issuer != "https://securetoken.google.com/"+project || claims.Audience != project ||
+		claims.Exp <= now || claims.IssuedAt <= 0 || claims.IssuedAt > now ||
+		claims.AuthTime <= 0 || claims.AuthTime > now || claims.Sub == "" || len(claims.Sub) > 128 {
+		return nil, ErrInvalidToken
+	}
+	var header struct {
+		Algorithm string `json:"alg"`
+		KeyID     string `json:"kid"`
+	}
+	encodedHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || json.Unmarshal(encodedHeader, &header) != nil || header.Algorithm != "RS256" || header.KeyID == "" {
+		return nil, ErrInvalidToken
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com", nil)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	resp, err := providerHTTPClient.Do(req)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	defer resp.Body.Close()
+	var keys map[string]string
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&keys) != nil {
+		return nil, ErrInvalidToken
+	}
+	block, _ := pem.Decode([]byte(keys[header.KeyID]))
+	if block == nil {
+		return nil, ErrInvalidToken
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	publicKey, ok := cert.PublicKey.(*rsa.PublicKey)
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if !ok || err != nil || rsa.VerifyPKCS1v15(publicKey, crypto.SHA256, digest[:], signature) != nil {
+		return nil, ErrInvalidToken
+	}
+	return &claims.GoogleTokenClaims, nil
+}
+
 func (s *UserServiceImpl) GoogleLogin(ctx context.Context, idToken, userAgent, clientIP string, deviceToken ...string) (*AuthResponse, error) {
 	claims, err := VerifyFirebaseOrGoogleToken(ctx, idToken)
 	if err != nil {
-		return nil, fmt.Errorf("google authentication failed: %w", err)
+		return nil, ErrInvalidToken
 	}
-
-	email := strings.TrimSpace(strings.ToLower(claims.Email))
-	if email == "" {
-		return nil, errors.New("no email address associated with Google account")
+	// The legacy ID is bound to the provider subject, so existing social users can still sign in.
+	firebaseLogin := strings.HasPrefix(claims.Issuer, "https://securetoken.google.com/")
+	legacyID := fmt.Sprintf("usr_%x", sha256.Sum256([]byte("google:"+claims.Sub)))[:16]
+	providerID := socialAccountID(claims.Issuer, claims.Audience, claims.Sub)
+	u, err := s.repo.GetByID(ctx, providerID)
+	if errors.Is(err, ErrUserNotFound) && firebaseLogin {
+		u, err = s.repo.GetByID(ctx, legacyID)
 	}
-
-	u, err := s.repo.GetByEmail(ctx, email)
-	if err != nil {
-		// User does not exist yet; register new Google OAuth user
+	if errors.Is(err, ErrUserNotFound) {
+		email := strings.TrimSpace(strings.ToLower(claims.Email))
+		if email == "" || (string(claims.EmailVerified) != "true" && string(claims.EmailVerified) != `"true"`) {
+			return nil, errors.New("a verified email is required")
+		}
 		fullName := claims.Name
 		if fullName == "" {
 			fullName = strings.Split(email, "@")[0]
 		}
 		now := time.Now()
-		u = &User{
-			ID:           fmt.Sprintf("usr_%x", sha256.Sum256([]byte("google:"+claims.Sub)))[:16],
-			Email:        email,
-			PasswordHash: "", // OAuth user has no password
-			FullName:     fullName,
-			AvatarURL:    claims.Picture,
-			Role:         "student",
-			IsActive:     true,
-			CreatedAt:    now,
-			UpdatedAt:    now,
+		u = &User{ID: providerID, Email: email, FullName: fullName, AvatarURL: claims.Picture,
+			Role: "student", IsActive: true, CreatedAt: now, UpdatedAt: now}
+		if firebaseLogin {
+			u.FirebaseSubject = claims.Sub
 		}
 		if err := s.repo.Create(ctx, u); err != nil {
-			return nil, fmt.Errorf("failed to create user from Google account: %w", err)
+			return nil, errors.New("could not create the account")
 		}
-	} else {
-		if !u.IsActive {
-			return nil, errors.New("user account is deactivated")
-		}
-		if claims.Picture != "" && u.AvatarURL == "" {
-			u.AvatarURL = claims.Picture
-			_ = s.repo.Update(ctx, u)
+	} else if err != nil {
+		return nil, ErrInvalidToken
+	}
+	if !u.IsActive || u.PasswordHash != "" || u.Role != "student" {
+		return nil, ErrInvalidToken
+	}
+	if firebaseLogin && u.FirebaseSubject == "" {
+		u.FirebaseSubject = claims.Sub
+		if err := s.repo.Update(ctx, u); err != nil {
+			return nil, ErrInvalidToken
 		}
 	}
-
-	dt := ""
-	if len(deviceToken) > 0 {
-		dt = deviceToken[0]
-	}
-
-	return s.createAuthResponse(ctx, u, userAgent, clientIP, dt)
+	return s.createAuthResponse(ctx, u, userAgent, clientIP, deviceToken...)
 }
 
-// AppleLogin authenticates a user using Sign in with Apple identity tokens.
+// Apple login remains unavailable until the client and provider revocation flow ship.
 func (s *UserServiceImpl) AppleLogin(ctx context.Context, identityToken, fullName, userAgent, clientIP string, deviceToken ...string) (*AuthResponse, error) {
-	if identityToken == "" {
-		return nil, errors.New("identity_token parameter is required")
-	}
+	return nil, errors.New("Apple sign-in is unavailable")
+}
 
-	email := ""
-	sub := ""
-
-	parts := strings.Split(identityToken, ".")
-	if len(parts) == 3 {
-		if payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
-			var payload struct {
-				Email string `json:"email"`
-				Sub   string `json:"sub"`
-			}
-			if err := json.Unmarshal(payloadBytes, &payload); err == nil {
-				email = payload.Email
-				sub = payload.Sub
-			}
-		}
-	}
-
-	email = strings.TrimSpace(strings.ToLower(email))
-	if email == "" && sub == "" {
-		return nil, errors.New("invalid or unparseable Apple identity token")
-	}
-	if email == "" {
-		email = sub + "@privaterelay.appleid.com"
-	}
-
-	u, err := s.repo.GetByEmail(ctx, email)
-	if err != nil {
-		if fullName == "" {
-			fullName = strings.Split(email, "@")[0]
-		}
-		now := time.Now()
-		u = &User{
-			ID:           fmt.Sprintf("usr_%x", sha256.Sum256([]byte("apple:"+sub)))[:16],
-			Email:        email,
-			PasswordHash: "",
-			FullName:     fullName,
-			Role:         "student",
-			IsActive:     true,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		}
-		if err := s.repo.Create(ctx, u); err != nil {
-			return nil, fmt.Errorf("failed to create user from Apple account: %w", err)
-		}
-	} else {
-		if !u.IsActive {
-			return nil, errors.New("user account is deactivated")
-		}
-	}
-
-	dt := ""
-	if len(deviceToken) > 0 {
-		dt = deviceToken[0]
-	}
-
-	return s.createAuthResponse(ctx, u, userAgent, clientIP, dt)
+func socialAccountID(issuer, audience, subject string) string {
+	return fmt.Sprintf("usr_%x", sha256.Sum256([]byte(issuer+":"+audience+":"+subject)))[:36]
 }

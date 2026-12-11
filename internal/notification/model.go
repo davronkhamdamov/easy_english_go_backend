@@ -89,6 +89,7 @@ func (n *Notification) IsFinalStatus() bool {
 
 // PushPayload defines the specialized structure for Push Notifications (FCM / APNs).
 type PushPayload struct {
+	AccountID   string            `json:"account_id,omitempty"`
 	Title       string            `json:"title"`
 	Body        string            `json:"body"`
 	Badge       int               `json:"badge,omitempty"`
@@ -140,19 +141,20 @@ func (e *EmailPayload) Validate() error {
 
 // JobTask is the background job representation serialized into Redis queues.
 type JobTask struct {
-	ID          string    `json:"id"`
-	Queue       string    `json:"queue"`
-	Type        string    `json:"type"` // e.g. "notification:email", "notification:push"
-	Payload     []byte    `json:"payload"`
-	Status      JobStatus `json:"status"`
-	Priority    int       `json:"priority"` // Higher integer = higher priority
-	RetryCount  int       `json:"retry_count"`
-	MaxRetries  int       `json:"max_retries"`
-	LastError   string    `json:"last_error,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	ExecuteAt   time.Time `json:"execute_at"`
-	ProcessedAt *time.Time `json:"processed_at,omitempty"`
-	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	NotificationID string     `json:"notification_id,omitempty"`
+	ID             string     `json:"id"`
+	Queue          string     `json:"queue"`
+	Type           string     `json:"type"` // e.g. "notification:email", "notification:push"
+	Payload        []byte     `json:"payload"`
+	Status         JobStatus  `json:"status"`
+	Priority       int        `json:"priority"` // Higher integer = higher priority
+	RetryCount     int        `json:"retry_count"`
+	MaxRetries     int        `json:"max_retries"`
+	LastError      string     `json:"last_error,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	ExecuteAt      time.Time  `json:"execute_at"`
+	ProcessedAt    *time.Time `json:"processed_at,omitempty"`
+	CompletedAt    *time.Time `json:"completed_at,omitempty"`
 }
 
 // IsDue returns true if the task is scheduled to be executed now or in the past.
@@ -217,4 +219,3 @@ type RegisterDeviceTokenRequest struct {
 	DeviceToken string `json:"device_token"`
 	Platform    string `json:"platform,omitempty"`
 }
-

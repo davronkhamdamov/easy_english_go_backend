@@ -127,7 +127,7 @@ func NewFCMProvider(cfg FCMConfig) (*FCMProvider, error) {
 }
 
 // generateSignedJWT creates a self-signed JWT for exchanging with Google's OAuth2 token endpoint.
-func (f *FCMProvider) generateSignedJWT() (string, error) {
+func (f *FCMProvider) generateSignedJWT(scope string) (string, error) {
 	now := time.Now()
 
 	header := map[string]string{
@@ -140,7 +140,7 @@ func (f *FCMProvider) generateSignedJWT() (string, error) {
 
 	claims := map[string]interface{}{
 		"iss":   f.saKey.ClientEmail,
-		"scope": "https://www.googleapis.com/auth/firebase.messaging",
+		"scope": scope,
 		"aud":   f.saKey.TokenURI,
 		"iat":   now.Unix(),
 		"exp":   now.Add(time.Hour).Unix(),
@@ -172,9 +172,19 @@ func (f *FCMProvider) getAccessToken(ctx context.Context) (string, error) {
 		return f.accessToken, nil
 	}
 
-	signedJWT, err := f.generateSignedJWT()
+	token, expiresIn, err := f.exchangeAccessToken(ctx, "https://www.googleapis.com/auth/firebase.messaging")
 	if err != nil {
 		return "", err
+	}
+	f.accessToken = token
+	f.accessTokenExp = time.Now().Add(time.Duration(expiresIn-300) * time.Second)
+	return token, nil
+}
+
+func (f *FCMProvider) exchangeAccessToken(ctx context.Context, scope string) (string, int, error) {
+	signedJWT, err := f.generateSignedJWT(scope)
+	if err != nil {
+		return "", 0, err
 	}
 
 	tokenURI := f.saKey.TokenURI
@@ -185,19 +195,19 @@ func (f *FCMProvider) getAccessToken(ctx context.Context) (string, error) {
 	formData := fmt.Sprintf("grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Ajwt-bearer&assertion=%s", signedJWT)
 	req, err := http.NewRequestWithContext(ctx, "POST", tokenURI, bytes.NewBufferString(formData))
 	if err != nil {
-		return "", fmt.Errorf("failed to create token request: %w", err)
+		return "", 0, fmt.Errorf("failed to create token request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := f.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("token exchange request failed: %w", err)
+		return "", 0, fmt.Errorf("token exchange request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token exchange failed (HTTP %d): %s", resp.StatusCode, string(body))
+		return "", 0, fmt.Errorf("token exchange failed (HTTP %d): %s", resp.StatusCode, string(body))
 	}
 
 	var tokenResp struct {
@@ -206,14 +216,13 @@ func (f *FCMProvider) getAccessToken(ctx context.Context) (string, error) {
 		TokenType   string `json:"token_type"`
 	}
 	if err := json.Unmarshal(body, &tokenResp); err != nil {
-		return "", fmt.Errorf("failed to parse token response: %w", err)
+		return "", 0, fmt.Errorf("failed to parse token response: %w", err)
 	}
 
-	f.accessToken = tokenResp.AccessToken
-	// Cache with a 5-minute safety margin
-	f.accessTokenExp = time.Now().Add(time.Duration(tokenResp.ExpiresIn-300) * time.Second)
-
-	return f.accessToken, nil
+	if tokenResp.AccessToken == "" {
+		return "", 0, errors.New("OAuth provider returned no access token")
+	}
+	return tokenResp.AccessToken, tokenResp.ExpiresIn, nil
 }
 
 // SendPush sends a push notification to an Android device via FCM v1 HTTP API.

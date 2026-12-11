@@ -162,6 +162,9 @@ func TestNotificationServiceAndProviders(t *testing.T) {
 	})
 
 	t.Run("Enqueue and Process Push", func(t *testing.T) {
+		if err := svc.RegisterDeviceToken(ctx, RegisterDeviceTokenRequest{UserID: "usr_200", DeviceToken: "token_abc_123"}); err != nil {
+			t.Fatal(err)
+		}
 		req := SendPushRequest{
 			UserID:      "usr_200",
 			DeviceToken: "token_abc_123",
@@ -328,4 +331,3 @@ func TestHTTPHandlers(t *testing.T) {
 		}
 	})
 }
-

@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+var ErrNotificationNotFound = errors.New("notification not found")
+
 // Repository handles persistence operations for notifications and job task history.
 type Repository interface {
 	CreateNotification(ctx context.Context, n *Notification) error
@@ -17,6 +19,8 @@ type Repository interface {
 	ListAllNotifications(ctx context.Context, limit, offset int) ([]*Notification, error)
 
 	SaveDeviceToken(ctx context.Context, reg *DeviceTokenRegistration) error
+	RemoveDeviceToken(ctx context.Context, userID, token string) error
+	DeleteAccountNotifications(ctx context.Context, userID string) error
 	GetUserDeviceTokens(ctx context.Context, userID string) ([]*DeviceTokenRegistration, error)
 
 	CreateJobTask(ctx context.Context, task *JobTask) error
@@ -28,7 +32,7 @@ type Repository interface {
 type MemoryRepository struct {
 	mu            sync.RWMutex
 	notifications map[string]*Notification
-	userIndex     map[string][]string // userID -> notification IDs
+	userIndex     map[string][]string                            // userID -> notification IDs
 	deviceTokens  map[string]map[string]*DeviceTokenRegistration // userID -> (token -> reg)
 	tasks         map[string]*JobTask
 }
@@ -46,11 +50,32 @@ func (m *MemoryRepository) SaveDeviceToken(ctx context.Context, reg *DeviceToken
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	for _, tokens := range m.deviceTokens {
+		delete(tokens, reg.DeviceToken)
+	}
 	if m.deviceTokens[reg.UserID] == nil {
 		m.deviceTokens[reg.UserID] = make(map[string]*DeviceTokenRegistration)
 	}
 	cp := *reg
 	m.deviceTokens[reg.UserID][reg.DeviceToken] = &cp
+	return nil
+}
+
+func (m *MemoryRepository) RemoveDeviceToken(ctx context.Context, userID, token string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.deviceTokens[userID], token)
+	return nil
+}
+
+func (m *MemoryRepository) DeleteAccountNotifications(ctx context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range m.userIndex[userID] {
+		delete(m.notifications, id)
+	}
+	delete(m.userIndex, userID)
+	delete(m.deviceTokens, userID)
 	return nil
 }
 
@@ -70,7 +95,6 @@ func (m *MemoryRepository) GetUserDeviceTokens(ctx context.Context, userID strin
 	}
 	return res, nil
 }
-
 
 func (m *MemoryRepository) CreateNotification(ctx context.Context, n *Notification) error {
 	m.mu.Lock()
@@ -93,7 +117,7 @@ func (m *MemoryRepository) GetNotification(ctx context.Context, id string) (*Not
 
 	n, exists := m.notifications[id]
 	if !exists {
-		return nil, errors.New("notification not found")
+		return nil, ErrNotificationNotFound
 	}
 	cp := *n
 	return &cp, nil
@@ -245,6 +269,17 @@ func (p *PostgresRepository) InitSchema(ctx context.Context) error {
 	if _, err := p.db.ExecContext(ctx, NotificationSchemaDDL); err != nil {
 		return err
 	}
+	// Keep the most recent owner of each existing token before enforcing uniqueness.
+	if _, err := p.db.ExecContext(ctx, `
+        DELETE FROM device_token_registrations AS old
+        USING device_token_registrations AS recent
+        WHERE old.device_token = recent.device_token
+          AND (old.updated_at, old.user_id) < (recent.updated_at, recent.user_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_device_tokens_unique
+            ON device_token_registrations (device_token);
+    `); err != nil {
+		return err
+	}
 	migrations := []string{
 		"ALTER TABLE notifications ADD COLUMN IF NOT EXISTS type VARCHAR(50) NOT NULL DEFAULT 'push'",
 		"ALTER TABLE notifications ADD COLUMN IF NOT EXISTS title VARCHAR(255) NOT NULL DEFAULT ''",
@@ -265,8 +300,8 @@ func (p *PostgresRepository) SaveDeviceToken(ctx context.Context, reg *DeviceTok
 	query := `
 		INSERT INTO device_token_registrations (user_id, device_token, platform, updated_at)
 		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (user_id, device_token) DO UPDATE
-		SET platform = EXCLUDED.platform, updated_at = EXCLUDED.updated_at
+		ON CONFLICT (device_token) DO UPDATE
+		SET user_id = EXCLUDED.user_id, platform = EXCLUDED.platform, updated_at = EXCLUDED.updated_at
 	`
 	now := reg.UpdatedAt
 	if now.IsZero() {
@@ -277,6 +312,21 @@ func (p *PostgresRepository) SaveDeviceToken(ctx context.Context, reg *DeviceTok
 		platform = "android"
 	}
 	_, err := p.db.ExecContext(ctx, query, reg.UserID, reg.DeviceToken, platform, now)
+	return err
+}
+
+func (p *PostgresRepository) RemoveDeviceToken(ctx context.Context, userID, token string) error {
+	_, err := p.db.ExecContext(ctx, "DELETE FROM device_token_registrations WHERE user_id = $1 AND device_token = $2", userID, token)
+	return err
+}
+
+func (p *PostgresRepository) DeleteAccountNotifications(ctx context.Context, userID string) error {
+	_, err := p.db.ExecContext(ctx, `
+        WITH deleted_devices AS (
+            DELETE FROM device_token_registrations WHERE user_id = $1
+        )
+        DELETE FROM notifications WHERE user_id = $1
+    `, userID)
 	return err
 }
 
@@ -330,7 +380,7 @@ func (p *PostgresRepository) GetNotification(ctx context.Context, id string) (*N
 		&n.ID, &n.UserID, &n.Type, &n.Recipient, &n.Title, &n.Body, &n.Status, &n.SentAt, &n.LastError, &n.CreatedAt, &n.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errors.New("notification not found")
+		return nil, ErrNotificationNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -454,4 +504,3 @@ func (p *PostgresRepository) UpdateJobTask(ctx context.Context, task *JobTask) e
 	}
 	return nil
 }
-

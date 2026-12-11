@@ -34,13 +34,12 @@ type RefreshTokenRequest struct {
 
 // AuthResponse represents the successful login/registration payload.
 type AuthResponse struct {
-	User         *UserResponse `json:"user"`
-	AccessToken  string        `json:"access_token"`
-	RefreshToken string        `json:"refresh_token"`
-	TokenType    string        `json:"token_type"`
-	ExpiresIn    int64         `json:"expires_in"` // Token lifetime in seconds
-	FCMToken     string        `json:"fcm_token,omitempty"`
-	DeviceToken  string        `json:"device_token,omitempty"`
+	User               *UserResponse       `json:"user"`
+	AccessToken        string              `json:"access_token"`
+	RefreshToken       string              `json:"refresh_token"`
+	TokenType          string              `json:"token_type"`
+	ExpiresIn          int64               `json:"expires_in"` // Token lifetime in seconds
+	TelegramMembership *TelegramMembership `json:"telegram_membership,omitempty"`
 }
 
 // JWTClaims defines standard and custom JWT claims structure.
@@ -132,6 +131,12 @@ func (h *UserHandler) AuthMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
+		if r.URL.Path != "/api/v1/user/account" {
+			if profile, err := h.service.GetProfile(r.Context(), userID); err != nil || !profile.IsActive {
+				respondError(w, http.StatusUnauthorized, "Account is unavailable")
+				return
+			}
+		}
 		ctx := context.WithValue(r.Context(), UserIDContextKey, userID)
 		next(w, r.WithContext(ctx))
 	}
@@ -243,7 +248,7 @@ func (s *UserServiceImpl) ValidateToken(tokenString string) (string, error) {
 		return "", ErrInvalidToken
 	}
 
-	if time.Now().Unix() > claims.ExpiresAt {
+	if claims.UserID == "" || time.Now().Unix() >= claims.ExpiresAt {
 		return "", ErrInvalidToken
 	}
 
@@ -276,23 +281,17 @@ func (s *UserServiceImpl) createAuthResponse(ctx context.Context, u *User, userA
 		return nil, fmt.Errorf("failed to create user session: %w", err)
 	}
 
-	res := &AuthResponse{
+	if len(deviceToken) > 0 && deviceToken[0] != "" {
+		_ = s.RegisterDeviceToken(ctx, u.ID, deviceToken[0], "android")
+	}
+
+	return &AuthResponse{
 		User:         u.ToResponse(),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		TokenType:    "Bearer",
 		ExpiresIn:    int64(s.config.AccessTokenDuration.Seconds()),
-	}
-
-	dt := ""
-	if len(deviceToken) > 0 && deviceToken[0] != "" {
-		dt = deviceToken[0]
-	}
-
-	res.DeviceToken = s.notifyAuthDevices(ctx, u.ID, dt)
-	res.FCMToken = res.DeviceToken
-
-	return res, nil
+	}, nil
 }
 
 // generateUUID produces a random 36-character UUID v4 string.
@@ -302,4 +301,16 @@ func generateUUID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func (h *UserHandler) adminOnly(next http.HandlerFunc) http.HandlerFunc {
+	return h.AuthMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := r.Context().Value(UserIDContextKey).(string)
+		profile, err := h.service.GetProfile(r.Context(), id)
+		if err != nil || profile.Role != "admin" {
+			respondError(w, http.StatusForbidden, "Admin access required")
+			return
+		}
+		next(w, r)
+	})
 }

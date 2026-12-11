@@ -35,7 +35,6 @@ import (
 // @name Authorization
 // @description Type 'Bearer ' followed by a valid JWT token.
 
-
 func main() {
 	// Automatically load .env file if present in workspace root
 	loadEnvFile(".env")
@@ -48,6 +47,16 @@ func main() {
 
 	// Load configuration from environment variables or sensible defaults
 	cfg := loadConfig()
+	if cfg.Env == "production" {
+		if len(cfg.JWTSecret) < 32 || cfg.JWTSecret == server.DefaultConfig().JWTSecret {
+			logger.Error("Set a unique production JWT_SECRET of at least 32 characters")
+			os.Exit(1)
+		}
+		if os.Getenv("GATEWAY_SECRET") == "" || os.Getenv("REDIS_ADDR") == "" {
+			logger.Error("GATEWAY_SECRET and REDIS_ADDR are required in production")
+			os.Exit(1)
+		}
+	}
 
 	logger.Info("Initializing Go API Server...",
 		slog.String("env", cfg.Env),

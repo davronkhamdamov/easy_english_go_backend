@@ -11,18 +11,20 @@ import (
 
 // MemoryRepository implements UserRepository using thread-safe in-memory storage.
 type MemoryRepository struct {
-	mu       sync.RWMutex
-	users    map[string]*User
-	byEmail  map[string]*User
-	sessions map[string]*UserSession
+	mu         sync.RWMutex
+	users      map[string]*User
+	byEmail    map[string]*User
+	sessions   map[string]*UserSession
+	reusableAt map[string]time.Time
 }
 
 // NewMemoryRepository initializes MemoryRepository and seeds initial admin/user accounts.
 func NewMemoryRepository() *MemoryRepository {
 	repo := &MemoryRepository{
-		users:    make(map[string]*User),
-		byEmail:  make(map[string]*User),
-		sessions: make(map[string]*UserSession),
+		users:      make(map[string]*User),
+		byEmail:    make(map[string]*User),
+		sessions:   make(map[string]*UserSession),
+		reusableAt: make(map[string]time.Time),
 	}
 	repo.seedInitialData()
 	return repo
@@ -162,6 +164,10 @@ func (m *MemoryRepository) Create(ctx context.Context, u *User) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if time.Now().Before(m.reusableAt[u.ID]) {
+		return ErrUnauthorized
+	}
+	delete(m.reusableAt, u.ID)
 	if _, exists := m.byEmail[u.Email]; exists {
 		return ErrEmailAlreadyExists
 	}
@@ -235,6 +241,7 @@ func (m *MemoryRepository) Delete(ctx context.Context, id string) error {
 	}
 	delete(m.users, id)
 	delete(m.byEmail, u.Email)
+	m.reusableAt[id] = time.Now().Add(2 * time.Hour)
 	return nil
 }
 

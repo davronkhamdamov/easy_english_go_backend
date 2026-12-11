@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+ALTER TABLE users ADD COLUMN IF NOT EXISTS firebase_subject VARCHAR(128) NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS deleted_user_ids (
+    user_id VARCHAR(64) PRIMARY KEY,
+    reusable_at TIMESTAMPTZ NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 
 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -56,7 +63,7 @@ func NewPostgresRepository(db *sql.DB) *PostgresRepository {
 }
 
 // InitSchema creates tables, indexes, and seeds initial users if table is empty.
-func (r *PostgresRepository) InitSchema(ctx context.Context) error {
+func (r *PostgresRepository) InitSchema(ctx context.Context, seedDemoUsers bool) error {
 	_, err := r.db.ExecContext(ctx, SchemaDDL)
 	if err != nil {
 		return fmt.Errorf("failed to initialize user schema: %w", err)
@@ -64,7 +71,7 @@ func (r *PostgresRepository) InitSchema(ctx context.Context) error {
 
 	var count int
 	err = r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&count)
-	if err == nil && count == 0 {
+	if err == nil && count == 0 && seedDemoUsers {
 		r.seedInitialData(ctx)
 	}
 
@@ -116,10 +123,13 @@ func (r *PostgresRepository) Create(ctx context.Context, u *User) error {
 		status = "active"
 	}
 	query := `
-		INSERT INTO users (id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		INSERT INTO users (id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at, firebase_subject)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+        WHERE NOT EXISTS (
+            SELECT 1 FROM deleted_user_ids WHERE user_id = $1 AND reusable_at > CURRENT_TIMESTAMP
+        )
 	`
-	_, err := r.db.ExecContext(ctx, query,
+	res, err := r.db.ExecContext(ctx, query,
 		u.ID,
 		u.Email,
 		u.PasswordHash,
@@ -132,9 +142,17 @@ func (r *PostgresRepository) Create(ctx context.Context, u *User) error {
 		u.CreatedAt,
 		u.UpdatedAt,
 		u.LastLoginAt,
+		u.FirebaseSubject,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create user: %w", err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrUnauthorized
 	}
 	return nil
 }
@@ -142,7 +160,7 @@ func (r *PostgresRepository) Create(ctx context.Context, u *User) error {
 // GetByID fetches a user by their unique ID.
 func (r *PostgresRepository) GetByID(ctx context.Context, id string) (*User, error) {
 	query := `
-		SELECT id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at
+		SELECT id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at, firebase_subject
 		FROM users
 		WHERE id = $1
 	`
@@ -160,6 +178,7 @@ func (r *PostgresRepository) GetByID(ctx context.Context, id string) (*User, err
 		&u.CreatedAt,
 		&u.UpdatedAt,
 		&u.LastLoginAt,
+		&u.FirebaseSubject,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -259,7 +278,7 @@ func (r *PostgresRepository) Update(ctx context.Context, u *User) error {
 	u.UpdatedAt = time.Now().UTC()
 	query := `
 		UPDATE users
-		SET full_name = $1, bio = $2, avatar_url = $3, role = $4, status = $5, is_active = $6, updated_at = $7, last_login_at = $8
+		SET full_name = $1, bio = $2, avatar_url = $3, role = $4, status = $5, is_active = $6, updated_at = $7, last_login_at = $8, firebase_subject = COALESCE(NULLIF($10, ''), firebase_subject)
 		WHERE id = $9
 	`
 	res, err := r.db.ExecContext(ctx, query,
@@ -272,6 +291,7 @@ func (r *PostgresRepository) Update(ctx context.Context, u *User) error {
 		u.UpdatedAt,
 		u.LastLoginAt,
 		u.ID,
+		u.FirebaseSubject,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update user profile: %w", err)
@@ -288,7 +308,12 @@ func (r *PostgresRepository) Update(ctx context.Context, u *User) error {
 
 // Delete removes a user record by ID.
 func (r *PostgresRepository) Delete(ctx context.Context, id string) error {
-	query := `DELETE FROM users WHERE id = $1`
+	query := `
+        WITH deleted AS (DELETE FROM users WHERE id = $1 RETURNING id)
+        INSERT INTO deleted_user_ids (user_id, reusable_at)
+        SELECT id, CURRENT_TIMESTAMP + INTERVAL '2 hours' FROM deleted
+        ON CONFLICT (user_id) DO UPDATE SET reusable_at = EXCLUDED.reusable_at
+    `
 	res, err := r.db.ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("failed to delete user: %w", err)

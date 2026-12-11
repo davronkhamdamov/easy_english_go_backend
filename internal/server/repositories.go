@@ -39,7 +39,7 @@ func (r *Router) initRepositories() (user.UserRepository, notification.Repositor
 	pgDB, err := database.NewPostgresDB(ctx, pgCfg)
 	if err == nil {
 		pgUserRepo := user.NewPostgresRepository(pgDB.DB())
-		if initErr := pgUserRepo.InitSchema(ctx); initErr == nil {
+		if initErr := pgUserRepo.InitSchema(ctx, r.Config.Env == "development"); initErr == nil {
 			userRepo = pgUserRepo
 			slog.Info("PostgreSQL database connected and user schema initialized successfully")
 		} else {
@@ -67,5 +67,13 @@ func (r *Router) initRepositories() (user.UserRepository, notification.Repositor
 		userRepo = user.NewMemoryRepository()
 	}
 
+	if r.Config.Env == "production" {
+		if _, ok := userRepo.(*user.PostgresRepository); !ok {
+			return nil, nil
+		}
+		if _, ok := notifRepo.(*notification.PostgresRepository); !ok {
+			return nil, nil
+		}
+	}
 	return userRepo, notifRepo
 }

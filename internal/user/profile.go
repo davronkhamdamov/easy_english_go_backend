@@ -13,7 +13,6 @@ type CreateProfileRequest struct {
 	FullName  string `json:"full_name"`
 	Bio       string `json:"bio,omitempty"`
 	AvatarURL string `json:"avatar_url,omitempty"`
-	Role      string `json:"role,omitempty"`
 }
 
 // UpdateProfileRequest holds fields allowed for profile updates.
@@ -167,7 +166,7 @@ func (h *UserHandler) DeleteAccountHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	if err := h.service.AdminDeleteUser(r.Context(), userID); err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		respondError(w, http.StatusServiceUnavailable, "Account deletion could not finish. Please retry.")
 		return
 	}
 
@@ -200,9 +199,6 @@ func (s *UserServiceImpl) CreateProfile(ctx context.Context, userID string, req 
 	}
 	if req.AvatarURL != "" {
 		u.AvatarURL = strings.TrimSpace(req.AvatarURL)
-	}
-	if req.Role != "" {
-		u.Role = strings.TrimSpace(req.Role)
 	}
 
 	if err := s.repo.Update(ctx, u); err != nil {

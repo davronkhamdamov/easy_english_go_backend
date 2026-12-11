@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 
 	"easy/internal/notification"
@@ -70,7 +69,7 @@ func (h *UserHandler) RegisterDeviceTokenHandler(w http.ResponseWriter, r *http.
 	})
 }
 
-// RegisterDeviceToken registers user's FCM device token and sends push notification to themself.
+// RegisterDeviceToken saves the user's device token for future push notifications.
 func (s *UserServiceImpl) RegisterDeviceToken(ctx context.Context, userID, deviceToken, platform string) error {
 	if userID == "" || deviceToken == "" {
 		return errors.New("user_id and device_token are required")
@@ -79,49 +78,11 @@ func (s *UserServiceImpl) RegisterDeviceToken(ctx context.Context, userID, devic
 		platform = "android"
 	}
 	if s.notifService != nil {
-		if err := s.notifService.RegisterDeviceToken(ctx, notification.RegisterDeviceTokenRequest{
+		return s.notifService.RegisterDeviceToken(ctx, notification.RegisterDeviceTokenRequest{
 			UserID:      userID,
 			DeviceToken: deviceToken,
 			Platform:    platform,
-		}); err != nil {
-			return err
-		}
-		s.enqueueDeviceTokenPush(ctx, userID, deviceToken, "device_token_registered")
+		})
 	}
 	return nil
-}
-
-// notifyAuthDevices reports the token to include in the auth response after best-effort pushes.
-func (s *UserServiceImpl) notifyAuthDevices(ctx context.Context, userID, deviceToken string) string {
-	if s.notifService == nil {
-		return deviceToken
-	}
-	if deviceToken != "" {
-		_ = s.notifService.RegisterDeviceToken(ctx, notification.RegisterDeviceTokenRequest{
-			UserID:      userID,
-			DeviceToken: deviceToken,
-			Platform:    "android",
-		})
-		s.enqueueDeviceTokenPush(ctx, userID, deviceToken, "user_login")
-		return deviceToken
-	}
-
-	tokens, err := s.notifService.GetUserDeviceTokens(ctx, userID)
-	if err != nil || len(tokens) == 0 {
-		return ""
-	}
-	for _, token := range tokens {
-		s.enqueueDeviceTokenPush(ctx, userID, token.DeviceToken, "user_login")
-	}
-	return tokens[0].DeviceToken
-}
-
-func (s *UserServiceImpl) enqueueDeviceTokenPush(ctx context.Context, userID, deviceToken, event string) {
-	_, _, _ = s.notifService.EnqueuePush(ctx, notification.SendPushRequest{
-		UserID:      userID,
-		DeviceToken: deviceToken,
-		Title:       "Your FCM Token",
-		Body:        fmt.Sprintf("Your FCM token: %s", deviceToken),
-		Data:        map[string]string{"fcm_token": deviceToken, "event": event},
-	})
 }

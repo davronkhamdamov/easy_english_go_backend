@@ -38,5 +38,5 @@ func TestProfileRoutesShareLegacyAccount(t *testing.T) {
 		}
 	}
 	serveUserRequest(t, mux, http.MethodDelete, "/api/v1/user/account", token, "", http.StatusOK)
-	serveUserRequest(t, mux, http.MethodGet, "/api/v1/users/me", token, "", http.StatusNotFound)
+	serveUserRequest(t, mux, http.MethodGet, "/api/v1/users/me", token, "", http.StatusUnauthorized)
 }

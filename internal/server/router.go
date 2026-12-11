@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	httpSwagger "github.com/swaggo/http-swagger/v2"
@@ -61,6 +62,7 @@ type Router struct {
 	Config         *Config
 	Logger         *slog.Logger
 	UserHandler    *user.UserHandler
+	userRepo       user.UserRepository
 	deliveredCount int64
 	failedCount    int64
 }
@@ -84,9 +86,18 @@ func NewRouter(cfg *Config, logger *slog.Logger) *Router {
 // SetupRoutes registers system routes and wraps the router in middleware stack.
 func (r *Router) SetupRoutes() http.Handler {
 	userRepo, notifRepo := r.initRepositories()
+	if userRepo == nil || notifRepo == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "Production database unavailable", http.StatusServiceUnavailable)
+		})
+	}
+	r.userRepo = userRepo
 
 	// 1. Notification Infrastructure Service & Handlers
-	redisClient := notification.NewMemoryRedisClient()
+	var redisClient notification.RedisClient = notification.NewMemoryRedisClient()
+	if addr := os.Getenv("REDIS_ADDR"); addr != "" {
+		redisClient = notification.NewRedisQueueClient(addr, os.Getenv("REDIS_PASSWORD"))
+	}
 	queueCfg := notification.DefaultQueueConfig()
 	queueWorker := notification.NewQueueWorker(redisClient, queueCfg)
 
@@ -96,28 +107,47 @@ func (r *Router) SetupRoutes() http.Handler {
 		slog.Warn("FCM Provider initialization warning", slog.String("error", err.Error()))
 	}
 
-	notifService := notification.NewNotificationService(notifRepo, queueWorker, nil, fcmProvider)
+	var pushProvider notification.PushProvider
+	if fcmProvider != nil {
+		pushProvider = fcmProvider
+	}
+	notifService := notification.NewNotificationService(notifRepo, queueWorker, nil, pushProvider)
 	_ = queueWorker.Start(context.Background())
 
 	notifHandler := notification.NewHandler(notifService, queueWorker)
-	notifHandler.RegisterRoutes(r.Mux, r.JWTAuthMiddleware)
+	notifHandler.SetAuthenticatedUserID(func(ctx context.Context) string {
+		id, _ := ctx.Value(UserIDKey).(string)
+		return id
+	})
+	notifHandler.RegisterRoutes(r.Mux, r.ownerOnly, r.adminOnly)
 
 	// 2. User Authentication & Identity Domain Service & Handlers
 	userService := user.NewUserService(userRepo, user.DefaultServiceConfig(r.Config.JWTSecret), notifService)
+	var firebaseDeleter user.FirebaseAccountDeleter
+	if fcmProvider != nil {
+		firebaseDeleter = fcmProvider
+	}
+	djangoURL := os.Getenv("DJANGO_BACKEND_URL")
+	if djangoURL == "" {
+		djangoURL = os.Getenv("DJANGO_SERVICE_URL")
+	}
+	userService.ConfigureAccountDeletion(djangoURL, os.Getenv("GATEWAY_SECRET"), firebaseDeleter)
 	r.UserHandler = user.NewUserHandler(userService)
+	r.UserHandler.ConfigureTelegramMembership(djangoURL, os.Getenv("GATEWAY_SECRET"))
 	r.UserHandler.RegisterRoutes(r.Mux)
 
 	// 3. Audit Log & Gateway Telemetry Domain Service & Handlers
 	auditRepo := audit.NewMemoryRepository()
 	auditService := audit.NewAuditService(auditRepo)
 	auditHandler := audit.NewHandler(auditService)
-	auditHandler.RegisterRoutes(r.Mux, r.JWTAuthMiddleware)
+	auditHandler.RegisterRoutes(r.Mux, r.adminOnly)
 
 	// 4. Reverse Proxy for Upstream Educational & AI Microservices (Django DRF / AI Engine)
 	proxyHandler := NewProxyHandler(r.Logger)
 	proxyHandler.RegisterRoutes(r.Mux, r.OptionalJWTAuthMiddleware)
 
 	// Gateway Infrastructure Endpoints
+	r.Mux.HandleFunc("GET /account-deletion", handleAccountDeletionRequests)
 	r.Mux.HandleFunc("GET /health", r.handleHealthCheck)
 	r.Mux.HandleFunc("GET /api/v1/ping", r.handlePing)
 

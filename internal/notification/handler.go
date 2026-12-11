@@ -1,7 +1,9 @@
 package notification
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,8 +12,9 @@ import (
 
 // Handler handles HTTP requests for notification management and queue task querying.
 type Handler struct {
-	service Service
-	queue   *QueueWorker
+	authenticatedUserID func(context.Context) string
+	service             Service
+	queue               *QueueWorker
 }
 
 // NewHandler initializes a new HTTP Handler instance.
@@ -23,30 +26,41 @@ func NewHandler(service Service, queue *QueueWorker) *Handler {
 }
 
 // RegisterRoutes registers HTTP endpoints with a standard net/http ServeMux or router.
+func (h *Handler) SetAuthenticatedUserID(resolve func(context.Context) string) {
+	h.authenticatedUserID = resolve
+}
+
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMiddleware ...func(http.Handler) http.Handler) {
 	var mw func(http.Handler) http.Handler
 	if len(authMiddleware) > 0 && authMiddleware[0] != nil {
 		mw = authMiddleware[0]
 	}
 
-	wrap := func(hf http.HandlerFunc) http.Handler {
+	owner := func(hf http.HandlerFunc) http.Handler {
 		if mw != nil {
 			return mw(hf)
 		}
 		return hf
 	}
 
-	mux.Handle("GET /api/v1/notifications", wrap(h.HandleListAllNotifications))
-	mux.Handle("POST /api/v1/notifications/email", wrap(h.HandleSendEmail))
-	mux.Handle("POST /api/v1/notifications/push", wrap(h.HandleSendPush))
-	mux.Handle("POST /api/v1/notifications/devices", wrap(h.HandleRegisterDeviceToken))
-	mux.Handle("GET /api/v1/notifications/devices/{id}", wrap(h.HandleGetUserDeviceTokens))
-	mux.Handle("POST /api/v1/notifications", wrap(h.HandleCreateNotification))
-	mux.Handle("GET /api/v1/notifications/{id}", wrap(h.HandleGetNotificationOrUser))
-	mux.Handle("POST /api/v1/notifications/{id}/cancel", wrap(h.HandleCancelNotification))
-	mux.Handle("GET /api/v1/queue/tasks/{id}", wrap(h.HandleGetJobTask))
-	mux.Handle("GET /api/v1/queue/stats", wrap(h.HandleGetQueueStats))
-	mux.Handle("POST /api/v1/queue/dlq/retry", wrap(h.HandleRetryDLQTask))
+	admin := owner
+	if len(authMiddleware) > 1 && authMiddleware[1] != nil {
+		admin = func(hf http.HandlerFunc) http.Handler { return authMiddleware[1](hf) }
+	}
+
+	mux.Handle("GET /api/v1/notifications", admin(h.HandleListAllNotifications))
+	mux.Handle("POST /api/v1/notifications/email", admin(h.HandleSendEmail))
+	mux.Handle("POST /api/v1/notifications/push", admin(h.HandleSendPush))
+	mux.Handle("POST /api/v1/notifications/devices", owner(h.HandleRegisterDeviceToken))
+	mux.Handle("POST /api/v1/notifications/devices/unregister", owner(h.handleUnregisterDeviceToken))
+	mux.Handle("GET /api/v1/notifications/devices/{id}", owner(h.HandleGetUserDeviceTokens))
+	mux.Handle("POST /api/v1/notifications", admin(h.HandleCreateNotification))
+	mux.Handle("GET /api/v1/notifications/user/{id}", owner(h.HandleGetNotificationOrUser))
+	mux.Handle("GET /api/v1/notifications/{id}", admin(h.HandleGetNotificationOrUser))
+	mux.Handle("POST /api/v1/notifications/{id}/cancel", admin(h.HandleCancelNotification))
+	mux.Handle("GET /api/v1/queue/tasks/{id}", admin(h.HandleGetJobTask))
+	mux.Handle("GET /api/v1/queue/stats", admin(h.HandleGetQueueStats))
+	mux.Handle("POST /api/v1/queue/dlq/retry", admin(h.HandleRetryDLQTask))
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
@@ -84,6 +98,10 @@ func (h *Handler) HandleSendEmail(w http.ResponseWriter, r *http.Request) {
 
 	notif, task, err := h.service.EnqueueEmail(r.Context(), req)
 	if err != nil {
+		if errors.Is(err, ErrEmailUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -170,6 +188,9 @@ func (h *Handler) HandleRegisterDeviceToken(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if h.authenticatedUserID != nil {
+		req.UserID = h.authenticatedUserID(r.Context())
+	}
 	if err := h.service.RegisterDeviceToken(r.Context(), req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -178,6 +199,23 @@ func (h *Handler) HandleRegisterDeviceToken(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "device token registered successfully",
 	})
+}
+
+func (h *Handler) handleUnregisterDeviceToken(w http.ResponseWriter, r *http.Request) {
+	if h.authenticatedUserID == nil {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var request RegisterDeviceTokenRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || strings.TrimSpace(request.DeviceToken) == "" {
+		writeError(w, http.StatusBadRequest, "device_token is required")
+		return
+	}
+	if err := h.service.RemoveDeviceToken(r.Context(), h.authenticatedUserID(r.Context()), request.DeviceToken); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "device could not be unregistered")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // HandleGetUserDeviceTokens handles GET /api/v1/notifications/devices/{id}.
@@ -221,7 +259,6 @@ func (h *Handler) HandleGetUserDeviceTokens(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-
 // HandleCreateNotification handles generic notification enqueue requests.
 // @Summary      Create notification
 // @Description  Create and enqueue a new notification
@@ -247,6 +284,10 @@ func (h *Handler) HandleCreateNotification(w http.ResponseWriter, r *http.Reques
 
 	notif, task, err := h.service.EnqueueNotification(r.Context(), req)
 	if err != nil {
+		if errors.Is(err, ErrEmailUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -302,6 +343,17 @@ func (h *Handler) HandleGetNotificationOrUser(w http.ResponseWriter, r *http.Req
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		for i, notification := range notifs {
+			safe := *notification
+			safe.Recipient = ""
+			var push PushPayload
+			if safe.Type == TypePush && json.Unmarshal(safe.Payload, &push) == nil {
+				safe.Payload, _ = json.Marshal(push.Data)
+			} else {
+				safe.Payload = nil
+			}
+			notifs[i] = &safe
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"user_id":       userID,

@@ -1,6 +1,7 @@
 package user
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -8,7 +9,8 @@ import (
 
 // UserHandler handles HTTP requests for user management and authentication.
 type UserHandler struct {
-	service UserService
+	service            UserService
+	telegramMembership func(context.Context, string, string) *TelegramMembership
 }
 
 // NewUserHandler initializes a new UserHandler instance.
@@ -27,13 +29,13 @@ func (h *UserHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/logout", h.LogoutHandler)
 
 	// Protected user & admin management routes
-	mux.HandleFunc("GET /api/v1/users", h.AuthMiddleware(h.GetUsersHandler))
-	mux.HandleFunc("POST /api/v1/admin/users", h.AuthMiddleware(h.AdminCreateUserHandler))
-	mux.HandleFunc("POST /api/v1/users", h.AuthMiddleware(h.AdminCreateUserHandler))
-	mux.HandleFunc("PUT /api/v1/admin/users/{id}", h.AuthMiddleware(h.AdminUpdateUserHandler))
-	mux.HandleFunc("PUT /api/v1/users/{id}", h.AuthMiddleware(h.AdminUpdateUserHandler))
-	mux.HandleFunc("DELETE /api/v1/admin/users/{id}", h.AuthMiddleware(h.AdminDeleteUserHandler))
-	mux.HandleFunc("DELETE /api/v1/users/{id}", h.AuthMiddleware(h.AdminDeleteUserHandler))
+	mux.HandleFunc("GET /api/v1/users", h.adminOnly(h.GetUsersHandler))
+	mux.HandleFunc("POST /api/v1/admin/users", h.adminOnly(h.AdminCreateUserHandler))
+	mux.HandleFunc("POST /api/v1/users", h.adminOnly(h.AdminCreateUserHandler))
+	mux.HandleFunc("PUT /api/v1/admin/users/{id}", h.adminOnly(h.AdminUpdateUserHandler))
+	mux.HandleFunc("PUT /api/v1/users/{id}", h.adminOnly(h.AdminUpdateUserHandler))
+	mux.HandleFunc("DELETE /api/v1/admin/users/{id}", h.adminOnly(h.AdminDeleteUserHandler))
+	mux.HandleFunc("DELETE /api/v1/users/{id}", h.adminOnly(h.AdminDeleteUserHandler))
 	mux.HandleFunc("POST /api/v1/users/device-token", h.AuthMiddleware(h.RegisterDeviceTokenHandler))
 
 	// Protected routes

@@ -240,7 +240,7 @@ func TestAdminUserCRUD(t *testing.T) {
 	}
 }
 
-func TestUserService_LoginSendsFCMTokenToUser(t *testing.T) {
+func TestUserService_LoginAcceptsDeviceTokenWithoutNotificationService(t *testing.T) {
 	repo := NewMockUserRepository()
 	cfg := DefaultServiceConfig("test-secret-key")
 	svc := NewUserService(repo, cfg)
@@ -270,12 +270,6 @@ func TestUserService_LoginSendsFCMTokenToUser(t *testing.T) {
 		t.Fatalf("Login with FCM token failed: %v", err)
 	}
 
-	if loginRes.FCMToken != fcmToken {
-		t.Errorf("Expected FCMToken %s in AuthResponse, got %s", fcmToken, loginRes.FCMToken)
-	}
-	if loginRes.DeviceToken != fcmToken {
-		t.Errorf("Expected DeviceToken %s in AuthResponse, got %s", fcmToken, loginRes.DeviceToken)
-	}
 	if loginRes.User.ID != authRes.User.ID {
 		t.Errorf("Expected User ID %s, got %s", authRes.User.ID, loginRes.User.ID)
 	}

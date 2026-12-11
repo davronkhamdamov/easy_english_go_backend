@@ -1,6 +1,7 @@
 package server
 
 import (
+	"easy/internal/user"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,10 +13,17 @@ import (
 
 func TestLearningRoutesForwardToDjango(t *testing.T) {
 	type forwardedRequest struct {
-		Method, URI, Body, Host, RequestID, Authorization, UserID, Role, Roles string
+		Method, URI, Body, Host, RequestID, Authorization, UserID, Role, Roles, Secret string
 	}
-	django := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body, err := io.ReadAll(req.Body)
+	originalTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+	http.DefaultTransport = practiceTransport(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		var body []byte
+		var err error
+		if req.Body != nil {
+			body, err = io.ReadAll(req.Body)
+		}
 		if err != nil {
 			t.Errorf("read upstream request body: %v", err)
 		}
@@ -23,17 +31,22 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 		w.Header().Set("X-Backend", "django")
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_ = json.NewEncoder(w).Encode(forwardedRequest{
-			Method: req.Method, URI: req.RequestURI, Body: string(body), Host: req.Host,
+			Method: req.Method, URI: req.URL.RequestURI(), Body: string(body), Host: req.Host,
 			RequestID: req.Header.Get("X-Request-ID"), Authorization: req.Header.Get("Authorization"),
-			UserID: req.Header.Get("X-User-ID"), Role: req.Header.Get("X-User-Role"), Roles: req.Header.Get("X-User-Roles"),
+			UserID: req.Header.Get("X-User-ID"), Role: req.Header.Get("X-User-Role"), Roles: req.Header.Get("X-User-Roles"), Secret: req.Header.Get("X-Gateway-Secret"),
 		})
-	}))
-	t.Cleanup(django.Close)
+		return w.Result(), nil
+	})
+	t.Setenv("GATEWAY_SECRET", "api-test-secret")
 	// The older environment name also supports current and older mobile routes.
 	t.Setenv("DJANGO_BACKEND_URL", "")
-	t.Setenv("DJANGO_SERVICE_URL", django.URL+"/ignored-prefix")
+	t.Setenv("DJANGO_SERVICE_URL", "http://django.test/ignored-prefix")
 	cfg := DefaultConfig()
-	handler := NewRouter(cfg, nil).SetupRoutes()
+	router := NewRouter(cfg, nil)
+	handler := router.SetupRoutes()
+	if err := router.userRepo.Create(t.Context(), &user.User{ID: "learner", Email: "learner@example.test", IsActive: true, Role: "student"}); err != nil {
+		t.Fatal(err)
+	}
 	token, err := GenerateJWT("learner", "student", cfg.JWTSecret, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -49,10 +62,17 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 		{method: http.MethodGet, uri: "/api/v1/practice/content?module=reading"},
 		{method: http.MethodGet, uri: "/api/v1/practice"},
 		{method: http.MethodGet, uri: "/api/v1/practice/"},
+		{method: http.MethodGet, uri: "/api/v1/practice-attempts/", token: token},
+		{method: http.MethodGet, uri: "/api/v1/progress/overview/", token: token},
+		{method: http.MethodGet, uri: "/api/v1/podcast/", token: token},
+		{method: http.MethodGet, uri: "/api/v1/placement/questions/", token: token},
+		{method: http.MethodPost, uri: "/api/v1/placement/submit/", token: token, body: `{"user_answers":{"q1_grammar":1}}`},
 		{method: http.MethodGet, uri: "/api/v1/vocabulary/tests/"},
 		{method: http.MethodPost, uri: "/api/v1/vocabulary/admin/test-categories/", token: token, body: `{"title":"Academic verbs"}`},
 		{method: http.MethodGet, uri: "/api/v1/daily-quest/today", token: token},
 		{method: http.MethodGet, uri: "/api/v1/daily_quest/today", token: token},
+		{method: http.MethodPost, uri: "/api/v1/daily-quest/complete/", token: token, body: "{}"},
+		{method: http.MethodPost, uri: "/api/v1/daily-quest/freeze/", token: token, body: "{}"},
 		{method: http.MethodGet, uri: "/api/v1/mock_exam/papers", token: token},
 		{method: http.MethodGet, uri: "/api/v1/mock-exam/daily-quest-2026-11-29", token: token},
 		{method: http.MethodPost, uri: "/api/v1/mock-exam/submit/", token: token, body: `{"exam_paper_id":"daily-quest-2026-11-29","user_answers":{"q1":"my answer"}}`},
@@ -63,12 +83,13 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.uri, strings.NewReader(tc.body))
 			req.RemoteAddr = "192.0.2.21:1000"
 			req.Header.Set("X-User-ID", "unverified-user")
+			req.Header.Set("X-Gateway-Secret", "forged")
 			req.Header.Set("X-User-Role", "unverified-role")
 			req.Header.Set("X-User-Roles", "unverified-roles")
 			req.Header.Set("X-Request-ID", "learning-proxy-test")
-			var authorization, user, role string
+			var authorization, user, role, secret string
 			if tc.token != "" {
-				authorization, user, role = "Bearer "+tc.token, "learner", "student"
+				authorization, user, role, secret = "Bearer "+tc.token, "learner", "student", "api-test-secret"
 				req.Header.Set("Authorization", authorization)
 			}
 			rr := httptest.NewRecorder()
@@ -93,8 +114,8 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := forwardedRequest{
-				Method: tc.method, URI: tc.uri, Body: tc.body, Host: strings.TrimPrefix(django.URL, "http://"),
-				RequestID: "learning-proxy-test", Authorization: authorization, UserID: user, Role: role, Roles: role,
+				Method: tc.method, URI: tc.uri, Body: tc.body, Host: "django.test",
+				RequestID: "learning-proxy-test", Authorization: authorization, UserID: user, Role: role, Roles: role, Secret: secret,
 			}
 			if got != want {
 				t.Errorf("forwarded request = %+v, want %+v", got, want)

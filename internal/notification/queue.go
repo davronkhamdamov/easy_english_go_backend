@@ -64,6 +64,7 @@ type QueueWorker struct {
 	cfg         QueueConfig
 	handlers    map[string]TaskHandlerFunc
 	handlersMu  sync.RWMutex
+	retryMu     sync.Mutex
 	ctx         context.Context
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
@@ -211,6 +212,10 @@ func (q *QueueWorker) scheduledPollerLoop() {
 }
 
 func (q *QueueWorker) promoteScheduledTasks() {
+	if durable, ok := q.redis.(*redisQueueClient); ok {
+		_ = durable.promote(q.ctx, q.cfg.ScheduledKey, q.cfg.DefaultQueue)
+		return
+	}
 	nowScore := float64(time.Now().UnixNano())
 	members, err := q.redis.ZRangeByScoreWithScores(q.ctx, q.cfg.ScheduledKey, 0, nowScore, 0, 50)
 	if err != nil || len(members) == 0 {
@@ -250,7 +255,23 @@ func (q *QueueWorker) workerLoop(workerID int) {
 		case <-q.ctx.Done():
 			return
 		default:
-			// Pop next task from queue
+			if durable, ok := q.redis.(*redisQueueClient); ok {
+				taskID, err := durable.claim(q.ctx, q.cfg.DefaultQueue)
+				if err == nil && taskID != "" {
+					taskContext, cancel := context.WithTimeout(q.ctx, time.Minute)
+					q.processTaskByID(taskContext, taskID)
+					cancel()
+					// Keep the lease on shutdown or storage failure so another worker can recover it.
+					q.acknowledgeClaim(durable, taskID)
+				} else {
+					select {
+					case <-q.ctx.Done():
+						return
+					case <-time.After(q.cfg.PollInterval):
+					}
+				}
+				continue
+			}
 			_, taskIDBytes, err := q.redis.BLPop(q.ctx, 100*time.Millisecond, q.cfg.DefaultQueue)
 			if err != nil || len(taskIDBytes) == 0 {
 				continue
@@ -259,6 +280,23 @@ func (q *QueueWorker) workerLoop(workerID int) {
 			taskID := string(taskIDBytes)
 			q.processTaskByID(q.ctx, taskID)
 		}
+	}
+}
+
+func (q *QueueWorker) acknowledgeClaim(redis *redisQueueClient, id string) {
+	raw, err := redis.HGet(q.ctx, "tasks", id)
+	if err != nil {
+		return
+	}
+	var task JobTask
+	if json.Unmarshal(raw, &task) != nil {
+		return
+	}
+	switch task.Status {
+	case JobStatusCompleted, JobStatusFailed:
+		_ = redis.ZRem(q.ctx, q.cfg.DefaultQueue+":processing", id)
+	case JobStatusRetrying:
+		_ = redis.acknowledgeRetry(q.ctx, q.cfg.DefaultQueue, q.cfg.ScheduledKey, id)
 	}
 }
 
@@ -273,6 +311,9 @@ func (q *QueueWorker) processTaskByID(ctx context.Context, taskID string) {
 		return
 	}
 
+	if task.Status == JobStatusCompleted || task.Status == JobStatusFailed {
+		return
+	}
 	// Update task status to processing
 	now := time.Now()
 	task.Status = JobStatusProcessing
@@ -366,11 +407,52 @@ func (q *QueueWorker) calculateBackoff(retryCount int) time.Duration {
 
 // GetQueueStats returns current length of active queue, scheduled ZSET, and DLQ.
 func (q *QueueWorker) GetQueueStats(ctx context.Context) (activeLen, scheduledLen, dlqLen int64, err error) {
-	activeLen, _ = q.redis.LLen(ctx, q.cfg.DefaultQueue)
-	dlqLen, _ = q.redis.LLen(ctx, q.cfg.DLQKey)
-
-	// Scheduled count
-	members, _ := q.redis.ZRangeByScoreWithScores(ctx, q.cfg.ScheduledKey, 0, float64(1e18), 0, -1)
+	activeLen, err = q.redis.LLen(ctx, q.cfg.DefaultQueue)
+	if err != nil {
+		return
+	}
+	dlqLen, err = q.redis.LLen(ctx, q.cfg.DLQKey)
+	if err != nil {
+		return
+	}
+	if durable, ok := q.redis.(*redisQueueClient); ok {
+		scheduledLen, err = durable.client.ZCard(ctx, q.cfg.ScheduledKey).Result()
+		return
+	}
+	members, err := q.redis.ZRangeByScoreWithScores(ctx, q.cfg.ScheduledKey, 0, float64(1e19), 0, -1)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	scheduledLen = int64(len(members))
 	return activeLen, scheduledLen, dlqLen, nil
+}
+
+func (q *QueueWorker) retryFailedTask(ctx context.Context, taskID string) error {
+	q.retryMu.Lock()
+	defer q.retryMu.Unlock()
+	raw, err := q.redis.HGet(ctx, "tasks", taskID)
+	if err != nil {
+		return errors.New("failed task payload is unavailable")
+	}
+	var task JobTask
+	if err := json.Unmarshal(raw, &task); err != nil || task.Status != JobStatusFailed {
+		return errors.New("task is no longer in the dead-letter queue")
+	}
+	task.Status = JobStatusPending
+	if task.Queue == "" {
+		task.Queue = q.cfg.DefaultQueue
+	}
+	task.RetryCount = 0
+	task.LastError = ""
+	task.ExecuteAt = time.Time{}
+	if durable, ok := q.redis.(*redisQueueClient); ok {
+		return durable.retryTask(ctx, q.cfg.DLQKey, task.Queue, &task)
+	}
+	if err := q.Enqueue(ctx, &task); err != nil {
+		return err
+	}
+	if memory, ok := q.redis.(*MemoryRedisClient); ok {
+		memory.removeListEntry(q.cfg.DLQKey, taskID)
+	}
+	return nil
 }

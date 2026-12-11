@@ -1,6 +1,7 @@
 package server
 
 import (
+	"easy/internal/user"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +45,9 @@ func TestChatGPTPracticeProxy(t *testing.T) {
 			})
 			t.Setenv("DJANGO_BACKEND_URL", "http://django.test")
 			cfg := DefaultConfig()
-			handler := NewRouter(cfg, nil).SetupRoutes()
+			router := NewRouter(cfg, nil)
+			handler := router.SetupRoutes()
+			seedPracticeUser(t, router)
 			token, err := GenerateJWT("practice-user", "student", cfg.JWTSecret, time.Hour)
 			if err != nil {
 				t.Fatal(err)
@@ -94,10 +97,20 @@ func TestChatGPTOAuthProxyTrust(t *testing.T) {
 				req.Header.Set("Authorization", "Bearer "+token)
 			}
 			rr := httptest.NewRecorder()
-			NewRouter(cfg, nil).SetupRoutes().ServeHTTP(rr, req)
+			router := NewRouter(cfg, nil)
+			handler := router.SetupRoutes()
+			seedPracticeUser(t, router)
+			handler.ServeHTTP(rr, req)
 			if rr.Code != http.StatusNoContent {
 				t.Fatalf("expected 204 from upstream, got %d", rr.Code)
 			}
 		})
+	}
+}
+
+func seedPracticeUser(t *testing.T, router *Router) {
+	t.Helper()
+	if err := router.userRepo.Create(t.Context(), &user.User{ID: "practice-user", Email: "practice@example.test", Role: "student", IsActive: true}); err != nil {
+		t.Fatal(err)
 	}
 }

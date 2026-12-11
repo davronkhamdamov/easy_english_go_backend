@@ -1,10 +1,10 @@
 package server
 
 import (
+	"easy/internal/user"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 )
@@ -93,7 +93,10 @@ func TestEducationalProxyRoutes_UnconfiguredUpstream(t *testing.T) {
 func TestEducationalProxyRoutes_ConfiguredUpstream(t *testing.T) {
 	// Spin up a mock Django server
 	var receivedUserID, receivedRole, receivedReqID string
-	mockDjango := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	originalTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+	http.DefaultTransport = practiceTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
 		receivedUserID = r.Header.Get("X-User-ID")
 		receivedRole = r.Header.Get("X-User-Role")
 		receivedReqID = r.Header.Get("X-Request-ID")
@@ -101,15 +104,17 @@ func TestEducationalProxyRoutes_ConfiguredUpstream(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"success","source":"django"}`))
-	}))
-	defer mockDjango.Close()
-
-	_ = os.Setenv("DJANGO_BACKEND_URL", mockDjango.URL)
-	defer os.Unsetenv("DJANGO_BACKEND_URL")
+		return w.Result(), nil
+	})
+	t.Setenv("DJANGO_BACKEND_URL", "http://django.test")
 
 	cfg := DefaultConfig()
 	router := NewRouter(cfg, nil)
 	handler := router.SetupRoutes()
+
+	if err := router.userRepo.Create(t.Context(), &user.User{ID: "usr_test_123", Email: "router@example.test", Role: "student", IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Generate valid JWT token for Go auth context test
 	token, err := GenerateJWT("usr_test_123", "student", cfg.JWTSecret, 1*time.Hour)

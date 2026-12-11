@@ -186,3 +186,15 @@ func (m *MemoryRedisClient) LLen(ctx context.Context, key string) (int64, error)
 	}
 	return 0, nil
 }
+
+func (m *MemoryRedisClient) removeListEntry(key, value string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.lists[key]
+	for i, item := range list {
+		if string(item) == value {
+			m.lists[key] = append(list[:i], list[i+1:]...)
+			return
+		}
+	}
+}

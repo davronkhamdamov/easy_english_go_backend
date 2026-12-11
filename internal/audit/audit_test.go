@@ -29,8 +29,8 @@ func TestHandleSidebarStats(t *testing.T) {
 		t.Fatalf("failed to decode response JSON: %v", err)
 	}
 
-	if res["system_status"] != "healthy" {
-		t.Errorf("expected system_status 'healthy', got %v", res["system_status"])
+	if res["system_status"] != nil {
+		t.Errorf("expected unavailable system_status, got %v", res["system_status"])
 	}
 
 	badges, ok := res["badges"].(map[string]any)
@@ -38,7 +38,7 @@ func TestHandleSidebarStats(t *testing.T) {
 		t.Fatalf("expected badges map in response")
 	}
 
-	if badges["users"] != "6 Users" {
-		t.Errorf("expected badge users '6 Users', got %v", badges["users"])
+	if badges["audit"] != "2 Logs" {
+		t.Errorf("expected the repository audit count, got %v", badges["audit"])
 	}
 }

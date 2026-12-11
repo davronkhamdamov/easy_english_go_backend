@@ -29,6 +29,8 @@ type Service interface {
 	ListAllNotifications(ctx context.Context, limit, offset int) ([]*Notification, error)
 	RetryDLQTask(ctx context.Context, id string) (*Notification, error)
 	RegisterDeviceToken(ctx context.Context, req RegisterDeviceTokenRequest) error
+	RemoveDeviceToken(ctx context.Context, userID, token string) error
+	DeleteAccountNotifications(ctx context.Context, userID string) error
 	GetUserDeviceTokens(ctx context.Context, userID string) ([]*DeviceTokenRegistration, error)
 	CancelNotification(ctx context.Context, id string) error
 	GetJobTask(ctx context.Context, id string) (*JobTask, error)
@@ -69,7 +71,12 @@ func generateID(prefix string) string {
 }
 
 // EnqueueEmail prepares and enqueues an email notification job task.
+var ErrEmailUnavailable = errors.New("email delivery is unavailable")
+
 func (s *NotificationService) EnqueueEmail(ctx context.Context, req SendEmailRequest) (*Notification, *JobTask, error) {
+	if s.emailProvider == nil {
+		return nil, nil, ErrEmailUnavailable
+	}
 	if req.To == "" {
 		return nil, nil, errors.New("recipient 'to' email address is required")
 	}
@@ -112,15 +119,16 @@ func (s *NotificationService) EnqueueEmail(ctx context.Context, req SendEmailReq
 		return nil, nil, fmt.Errorf("failed to store notification: %w", err)
 	}
 
-	taskID := generateID("task")
+	taskID := taskIDForNotification(n.ID)
 	task := &JobTask{
-		ID:         taskID,
-		Queue:      "queue:default",
-		Type:       TaskTypeEmail,
-		Payload:    payloadBytes,
-		Status:     JobStatusPending,
-		MaxRetries: 3,
-		CreatedAt:  now,
+		ID:             taskID,
+		NotificationID: n.ID,
+		Queue:          "queue:default",
+		Type:           TaskTypeEmail,
+		Payload:        payloadBytes,
+		Status:         JobStatusPending,
+		MaxRetries:     3,
+		CreatedAt:      now,
 	}
 
 	if req.ScheduledAt != nil && req.ScheduledAt.After(now) {
@@ -192,6 +200,7 @@ func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushReque
 			ActionURL:   req.ActionURL,
 			Data:        req.Data,
 			DeviceToken: deviceToken,
+			AccountID:   userID,
 		}
 
 		payloadBytes, err := json.Marshal(pushPayload)
@@ -203,7 +212,7 @@ func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushReque
 		now := time.Now()
 		n := &Notification{
 			ID:          notifID,
-			UserID:      req.UserID,
+			UserID:      userID,
 			Type:        TypePush,
 			Status:      StatusQueued,
 			Title:       req.Title,
@@ -220,15 +229,16 @@ func (s *NotificationService) EnqueuePush(ctx context.Context, req SendPushReque
 			return nil, nil, fmt.Errorf("failed to store notification: %w", err)
 		}
 
-		taskID := generateID("task")
+		taskID := taskIDForNotification(n.ID)
 		task := &JobTask{
-			ID:         taskID,
-			Queue:      "queue:default",
-			Type:       TaskTypePush,
-			Payload:    payloadBytes,
-			Status:     JobStatusPending,
-			MaxRetries: 3,
-			CreatedAt:  now,
+			ID:             taskID,
+			NotificationID: n.ID,
+			Queue:          "queue:default",
+			Type:           TaskTypePush,
+			Payload:        payloadBytes,
+			Status:         JobStatusPending,
+			MaxRetries:     3,
+			CreatedAt:      now,
 		}
 
 		if req.ScheduledAt != nil && req.ScheduledAt.After(now) {
@@ -297,15 +307,16 @@ func (s *NotificationService) EnqueueNotification(ctx context.Context, req Creat
 			return nil, nil, err
 		}
 
-		taskID := generateID("task")
+		taskID := taskIDForNotification(n.ID)
 		task := &JobTask{
-			ID:         taskID,
-			Queue:      "queue:default",
-			Type:       TaskTypeGeneric,
-			Payload:    payloadBytes,
-			Status:     JobStatusPending,
-			MaxRetries: 3,
-			CreatedAt:  now,
+			ID:             taskID,
+			NotificationID: n.ID,
+			Queue:          "queue:default",
+			Type:           TaskTypeGeneric,
+			Payload:        payloadBytes,
+			Status:         JobStatusPending,
+			MaxRetries:     3,
+			CreatedAt:      now,
 		}
 
 		if req.ScheduledAt != nil && req.ScheduledAt.After(now) {
@@ -351,13 +362,20 @@ func (s *NotificationService) RegisterDeviceToken(ctx context.Context, req Regis
 	return s.repo.SaveDeviceToken(ctx, reg)
 }
 
+func (s *NotificationService) RemoveDeviceToken(ctx context.Context, userID, token string) error {
+	return s.repo.RemoveDeviceToken(ctx, userID, token)
+}
+
+func (s *NotificationService) DeleteAccountNotifications(ctx context.Context, userID string) error {
+	return s.repo.DeleteAccountNotifications(ctx, userID)
+}
+
 func (s *NotificationService) GetUserDeviceTokens(ctx context.Context, userID string) ([]*DeviceTokenRegistration, error) {
 	if userID == "" {
 		return nil, errors.New("user_id is required")
 	}
 	return s.repo.GetUserDeviceTokens(ctx, userID)
 }
-
 
 func (s *NotificationService) CancelNotification(ctx context.Context, id string) error {
 	n, err := s.repo.GetNotification(ctx, id)
@@ -378,7 +396,36 @@ func (s *NotificationService) GetJobTask(ctx context.Context, id string) (*JobTa
 }
 
 // ProcessJobTask is invoked by the QueueWorker routines to process individual tasks.
-func (s *NotificationService) ProcessJobTask(ctx context.Context, task *JobTask) error {
+func (s *NotificationService) ProcessJobTask(ctx context.Context, task *JobTask) (deliveryErr error) {
+	var notification *Notification
+	if task.NotificationID != "" {
+		var err error
+		notification, err = s.repo.GetNotification(ctx, task.NotificationID)
+		if errors.Is(err, ErrNotificationNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if notification.Status == StatusCancelled || notification.Status == StatusSent {
+			return nil
+		}
+		defer func() {
+			now := time.Now()
+			notification.UpdatedAt = now
+			if deliveryErr == nil && notification.Status != StatusCancelled {
+				notification.Status = StatusSent
+				notification.SentAt = &now
+				notification.LastError = ""
+			} else if deliveryErr != nil && task.RetryCount+1 >= task.MaxRetries {
+				notification.Status = StatusFailed
+				notification.LastError = "Delivery failed"
+			}
+			if err := s.repo.UpdateNotification(ctx, notification); err != nil {
+				slog.Warn("Could not update notification status", slog.String("notification_id", notification.ID))
+			}
+		}()
+	}
 	switch task.Type {
 	case TaskTypeEmail:
 		var email EmailPayload
@@ -396,6 +443,25 @@ func (s *NotificationService) ProcessJobTask(ctx context.Context, task *JobTask)
 			slog.Error("Failed to unmarshal push task payload", slog.String("task_id", task.ID), slog.String("error", err.Error()))
 			return fmt.Errorf("failed to unmarshal push payload: %w", err)
 		}
+		if push.AccountID != "" {
+			tokens, err := s.repo.GetUserDeviceTokens(ctx, push.AccountID)
+			if err != nil {
+				return errors.New("could not verify device ownership before delivery")
+			}
+			registered := false
+			for _, token := range tokens {
+				if token.DeviceToken == push.DeviceToken {
+					registered = true
+					break
+				}
+			}
+			if !registered {
+				if notification != nil {
+					notification.Status = StatusCancelled
+				}
+				return nil
+			}
+		}
 		if s.pushProvider == nil {
 			err := errors.New("no push provider configured (fcmProvider is nil - check firebase service account key path)")
 			slog.Error("Push notification delivery failed", slog.String("task_id", task.ID), slog.String("error", err.Error()))
@@ -403,10 +469,10 @@ func (s *NotificationService) ProcessJobTask(ctx context.Context, task *JobTask)
 		}
 		err := s.pushProvider.SendPush(ctx, &push)
 		if err != nil {
-			slog.Error("FCM SendPush failed", slog.String("task_id", task.ID), slog.String("device_token", push.DeviceToken), slog.String("error", err.Error()))
-			return fmt.Errorf("fcm send push failed: %w", err)
+			slog.Error("FCM SendPush failed", slog.String("task_id", task.ID), slog.String("error", "push provider rejected delivery"))
+			return errors.New("push provider rejected delivery")
 		}
-		slog.Info("FCM Push Notification sent successfully via QueueWorker", slog.String("task_id", task.ID), slog.String("device_token", push.DeviceToken))
+		slog.Info("FCM Push Notification sent successfully via QueueWorker", slog.String("task_id", task.ID))
 		return nil
 
 	case TaskTypeGeneric:
@@ -422,18 +488,27 @@ func (s *NotificationService) ListAllNotifications(ctx context.Context, limit, o
 	return s.repo.ListAllNotifications(ctx, limit, offset)
 }
 
+func taskIDForNotification(notificationID string) string {
+	return "task_" + strings.TrimPrefix(notificationID, "notif_")
+}
+
 func (s *NotificationService) RetryDLQTask(ctx context.Context, id string) (*Notification, error) {
-	n, err := s.repo.GetNotification(ctx, id)
+	if s.queue == nil {
+		return nil, errors.New("notification queue is unavailable")
+	}
+	notificationID := id
+	if strings.HasPrefix(id, "task_") {
+		notificationID = "notif_" + strings.TrimPrefix(id, "task_")
+	}
+	notification, err := s.repo.GetNotification(ctx, notificationID)
 	if err != nil {
 		return nil, err
 	}
-	n.Status = StatusSent
-	n.RetryCount++
-	n.LastError = ""
-	now := time.Now().UTC()
-	n.SentAt = &now
-	if err := s.repo.UpdateNotification(ctx, n); err != nil {
+	if notification.Status != StatusFailed {
+		return nil, errors.New("only failed notifications can be retried")
+	}
+	if err := s.queue.retryFailedTask(ctx, taskIDForNotification(notification.ID)); err != nil {
 		return nil, err
 	}
-	return n, nil
+	return notification, nil
 }

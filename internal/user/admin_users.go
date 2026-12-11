@@ -207,14 +207,7 @@ func (s *UserServiceImpl) ListUsers(ctx context.Context, search, role, status st
 		if s.notifService != nil {
 			tokens, err := s.notifService.GetUserDeviceTokens(ctx, u.ID)
 			if err == nil && len(tokens) > 0 {
-				dtList := make([]string, 0, len(tokens))
-				for _, t := range tokens {
-					if t.DeviceToken != "" {
-						dtList = append(dtList, t.DeviceToken)
-					}
-				}
-				resp.DeviceTokens = dtList
-				resp.DeviceTokenCount = len(dtList)
+				resp.DeviceTokenCount = len(tokens)
 			}
 		}
 		res = append(res, resp)
@@ -310,6 +303,3 @@ func (s *UserServiceImpl) AdminUpdateUser(ctx context.Context, id string, req Ad
 }
 
 // AdminDeleteUser removes a user by ID.
-func (s *UserServiceImpl) AdminDeleteUser(ctx context.Context, id string) error {
-	return s.repo.Delete(ctx, id)
-}

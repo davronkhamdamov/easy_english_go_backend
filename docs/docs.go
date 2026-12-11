@@ -1997,15 +1997,9 @@ const docTemplate = `{
                 "access_token": {
                     "type": "string"
                 },
-                "device_token": {
-                    "type": "string"
-                },
                 "expires_in": {
                     "description": "Token lifetime in seconds",
                     "type": "integer"
-                },
-                "fcm_token": {
-                    "type": "string"
                 },
                 "refresh_token": {
                     "type": "string"

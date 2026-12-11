@@ -27,7 +27,7 @@ func (r *Router) OptionalJWTAuthMiddleware(next http.Handler) http.Handler {
 		authHeader := req.Header.Get("Authorization")
 		if authHeader != "" && strings.HasPrefix(authHeader, "Bearer ") {
 			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-			claims, err := r.verifyJWT(tokenStr)
+			claims, err := r.authenticateJWT(req.Context(), tokenStr)
 			if err != nil {
 				r.Logger.Warn("optional jwt auth failed with invalid/expired token", slog.String("error", err.Error()))
 				w.Header().Set("Content-Type", "application/json")
@@ -63,7 +63,7 @@ func (r *Router) JWTAuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
-		claims, err := r.verifyJWT(tokenStr)
+		claims, err := r.authenticateJWT(req.Context(), tokenStr)
 		if err != nil {
 			r.Logger.Warn("jwt authentication failed", slog.String("error", err.Error()))
 			w.Header().Set("Content-Type", "application/json")
@@ -116,7 +116,7 @@ func (r *Router) verifyJWT(tokenStr string) (*JWTClaims, error) {
 		return nil, fmt.Errorf("invalid payload json")
 	}
 
-	if claims.Exp > 0 && time.Now().Unix() > claims.Exp {
+	if claims.Sub == "" || time.Now().Unix() >= claims.Exp {
 		return nil, fmt.Errorf("token has expired")
 	}
 
@@ -147,4 +147,37 @@ func GenerateJWT(userID, role, secret string, duration time.Duration) (string, e
 	sigB64 := base64.RawURLEncoding.EncodeToString(sig)
 
 	return unsignedToken + "." + sigB64, nil
+}
+
+func (r *Router) authenticateJWT(ctx context.Context, token string) (*JWTClaims, error) {
+	claims, err := r.verifyJWT(token)
+	if err != nil || r.userRepo == nil {
+		return claims, err
+	}
+	account, err := r.userRepo.GetByID(ctx, claims.Sub)
+	if err != nil || !account.IsActive || claims.Iat < account.CreatedAt.Unix() {
+		return nil, fmt.Errorf("account is unavailable")
+	}
+	claims.Role = account.Role
+	return claims, nil
+}
+
+func (r *Router) adminOnly(next http.Handler) http.Handler {
+	return r.JWTAuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Context().Value(UserRoleKey) != "admin" {
+			http.Error(w, "Admin access required", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, req)
+	}))
+}
+
+func (r *Router) ownerOnly(next http.Handler) http.Handler {
+	return r.JWTAuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if id := req.PathValue("id"); id != "" && id != req.Context().Value(UserIDKey) {
+			http.Error(w, "Account access required", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, req)
+	}))
 }

@@ -1,6 +1,7 @@
 package user
 
 import (
+	"context"
 	"os"
 	"strconv"
 	"strings"
@@ -53,9 +54,10 @@ func DefaultServiceConfig(jwtSecret string) ServiceConfig {
 
 // UserServiceImpl implements the UserService interface.
 type UserServiceImpl struct {
-	repo         UserRepository
-	config       ServiceConfig
-	notifService notification.Service
+	repo                 UserRepository
+	config               ServiceConfig
+	notifService         notification.Service
+	deleteRelatedAccount func(context.Context, *User) error
 }
 
 // NewUserService creates a new instance of UserService.
