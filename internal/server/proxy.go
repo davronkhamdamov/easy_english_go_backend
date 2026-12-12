@@ -120,6 +120,7 @@ func (h *ProxyHandler) RegisterRoutes(mux *http.ServeMux, optionalAuth func(http
 	paths := []string{
 		"/api/v1/telegram-membership",
 		"/api/v1/chatgpt-practice",
+		"/api/v1/feedback",
 		"/api/v1/sentence-builder",
 		"/api/v1/content",
 		"/api/v1/assessment",

@@ -124,7 +124,7 @@ func (r *PostgresRepository) Create(ctx context.Context, u *User) error {
 	}
 	query := `
 		INSERT INTO users (id, email, password_hash, full_name, bio, avatar_url, role, status, is_active, created_at, updated_at, last_login_at, firebase_subject)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+		SELECT $1::varchar, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
         WHERE NOT EXISTS (
             SELECT 1 FROM deleted_user_ids WHERE user_id = $1 AND reusable_at > CURRENT_TIMESTAMP
         )

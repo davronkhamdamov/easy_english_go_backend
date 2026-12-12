@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -69,7 +70,7 @@ func main() {
 	handler := router.SetupRoutes()
 
 	// Initialize HTTP server with explicit timeouts for production safety
-	addr := fmt.Sprintf(":%s", cfg.Port)
+	addr := net.JoinHostPort(os.Getenv("BIND_HOST"), cfg.Port)
 	srv := &http.Server{
 		Addr:         addr,
 		Handler:      handler,

@@ -3,6 +3,7 @@ package server
 import (
 	"easy/internal/user"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,7 @@ import (
 
 func TestLearningRoutesForwardToDjango(t *testing.T) {
 	type forwardedRequest struct {
-		Method, URI, Body, Host, RequestID, Authorization, UserID, Role, Roles, Secret string
+		Method, URI, Body, Host, RequestID, Authorization, UserID, Role, Roles, Secret, IdempotencyKey string
 	}
 	originalTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = originalTransport })
@@ -34,6 +35,7 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 			Method: req.Method, URI: req.URL.RequestURI(), Body: string(body), Host: req.Host,
 			RequestID: req.Header.Get("X-Request-ID"), Authorization: req.Header.Get("Authorization"),
 			UserID: req.Header.Get("X-User-ID"), Role: req.Header.Get("X-User-Role"), Roles: req.Header.Get("X-User-Roles"), Secret: req.Header.Get("X-Gateway-Secret"),
+			IdempotencyKey: req.Header.Get("Idempotency-Key"),
 		})
 		return w.Result(), nil
 	})
@@ -47,6 +49,9 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 	if err := router.userRepo.Create(t.Context(), &user.User{ID: "learner", Email: "learner@example.test", IsActive: true, Role: "student"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := router.userRepo.Create(t.Context(), &user.User{ID: "reviewer", Email: "reviewer@example.test", IsActive: true, Role: "admin"}); err != nil {
+		t.Fatal(err)
+	}
 	token, err := GenerateJWT("learner", "student", cfg.JWTSecret, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -55,9 +60,13 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	adminToken, err := GenerateJWT("reviewer", "admin", cfg.JWTSecret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	for _, tc := range []struct {
-		method, uri, body, token, authError string
+	for index, tc := range []struct {
+		method, uri, body, token, authError, idempotencyKey string
 	}{
 		{method: http.MethodGet, uri: "/api/v1/practice/content?module=reading"},
 		{method: http.MethodGet, uri: "/api/v1/practice"},
@@ -76,21 +85,30 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 		{method: http.MethodGet, uri: "/api/v1/mock_exam/papers", token: token},
 		{method: http.MethodGet, uri: "/api/v1/mock-exam/daily-quest-2026-11-29", token: token},
 		{method: http.MethodPost, uri: "/api/v1/mock-exam/submit/", token: token, body: `{"exam_paper_id":"daily-quest-2026-11-29","user_answers":{"q1":"my answer"}}`},
+		{method: http.MethodPost, uri: "/api/v1/feedback/", token: token, idempotencyKey: "5fe6c325-7d3e-499a-8546-ca221b305d96", body: `{"category":"report","title":"Audio issue","message":"Playback stops early."}`},
+		{method: http.MethodGet, uri: "/api/v1/feedback/admin/?category=report&status=new", token: adminToken},
+		{method: http.MethodPatch, uri: "/api/v1/feedback/admin/5fe6c325-7d3e-499a-8546-ca221b305d96/", token: adminToken, body: `{"status":"resolved"}`},
 		{method: http.MethodGet, uri: "/api/v1/practice/content", token: "bad-token", authError: "Unauthorized: invalid token formatting"},
 		{method: http.MethodGet, uri: "/api/v1/mock-exam/papers", token: expired, authError: "Unauthorized: token has expired"},
 	} {
 		t.Run(tc.method+" "+tc.uri, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.uri, strings.NewReader(tc.body))
-			req.RemoteAddr = "192.0.2.21:1000"
+			req.RemoteAddr = fmt.Sprintf("198.51.100.%d:1000", index+1)
 			req.Header.Set("X-User-ID", "unverified-user")
 			req.Header.Set("X-Gateway-Secret", "forged")
 			req.Header.Set("X-User-Role", "unverified-role")
 			req.Header.Set("X-User-Roles", "unverified-roles")
 			req.Header.Set("X-Request-ID", "learning-proxy-test")
+			if tc.idempotencyKey != "" {
+				req.Header.Set("Idempotency-Key", tc.idempotencyKey)
+			}
 			var authorization, user, role, secret string
 			if tc.token != "" {
 				authorization, user, role, secret = "Bearer "+tc.token, "learner", "student", "api-test-secret"
 				req.Header.Set("Authorization", authorization)
+			}
+			if tc.token == adminToken {
+				user, role = "reviewer", "admin"
 			}
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, req)
@@ -116,6 +134,7 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 			want := forwardedRequest{
 				Method: tc.method, URI: tc.uri, Body: tc.body, Host: "django.test",
 				RequestID: "learning-proxy-test", Authorization: authorization, UserID: user, Role: role, Roles: role, Secret: secret,
+				IdempotencyKey: tc.idempotencyKey,
 			}
 			if got != want {
 				t.Errorf("forwarded request = %+v, want %+v", got, want)
