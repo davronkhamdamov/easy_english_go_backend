@@ -77,6 +77,8 @@ func TestLearningRoutesForwardToDjango(t *testing.T) {
 		{method: http.MethodGet, uri: "/api/v1/placement/questions/", token: token},
 		{method: http.MethodPost, uri: "/api/v1/placement/submit/", token: token, body: `{"user_answers":{"q1_grammar":1}}`},
 		{method: http.MethodGet, uri: "/api/v1/vocabulary/tests/"},
+		{method: http.MethodGet, uri: "/api/v1/grammar/topics/present-perfect/grammar-breakdowns/", token: token},
+		{method: http.MethodPost, uri: "/api/v1/grammar/admin/breakdowns/grammar_001/publish/", token: adminToken, body: `{"expected_version":2}`},
 		{method: http.MethodPost, uri: "/api/v1/vocabulary/admin/test-categories/", token: token, body: `{"title":"Academic verbs"}`},
 		{method: http.MethodGet, uri: "/api/v1/daily-quest/today", token: token},
 		{method: http.MethodGet, uri: "/api/v1/daily_quest/today", token: token},
