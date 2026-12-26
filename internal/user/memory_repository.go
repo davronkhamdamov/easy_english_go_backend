@@ -1,6 +1,7 @@
 package user
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ type MemoryRepository struct {
 	byEmail    map[string]*User
 	sessions   map[string]*UserSession
 	reusableAt map[string]time.Time
+	avatars    map[string]*ProfileAvatar
 }
 
 // NewMemoryRepository initializes MemoryRepository and seeds initial admin/user accounts.
@@ -25,6 +27,7 @@ func NewMemoryRepository() *MemoryRepository {
 		byEmail:    make(map[string]*User),
 		sessions:   make(map[string]*UserSession),
 		reusableAt: make(map[string]time.Time),
+		avatars:    make(map[string]*ProfileAvatar),
 	}
 	repo.seedInitialData()
 	return repo
@@ -220,6 +223,9 @@ func (m *MemoryRepository) Update(ctx context.Context, u *User) error {
 	if u.AvatarURL != "" {
 		existing.AvatarURL = u.AvatarURL
 	}
+	if avatar := m.avatars[u.ID]; avatar != nil && avatar.URL != existing.AvatarURL {
+		delete(m.avatars, u.ID)
+	}
 	if u.Role != "" {
 		existing.Role = u.Role
 	}
@@ -231,6 +237,43 @@ func (m *MemoryRepository) Update(ctx context.Context, u *User) error {
 	return nil
 }
 
+func (m *MemoryRepository) EditProfile(ctx context.Context, userID string, fullName *string, avatar *ProfileAvatar) (*User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	existing, ok := m.users[userID]
+	if !ok || !existing.IsActive {
+		return nil, ErrUserNotFound
+	}
+
+	updated := *existing
+	if fullName != nil {
+		updated.FullName = *fullName
+	}
+	if avatar != nil {
+		m.avatars[userID] = avatar
+		updated.AvatarURL = avatar.URL
+	}
+	updated.UpdatedAt = time.Now().UTC()
+	m.users[userID] = &updated
+	m.byEmail[updated.Email] = &updated
+	result := updated
+	return &result, nil
+}
+
+func (m *MemoryRepository) GetProfileAvatar(ctx context.Context, key string) ([]byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	for userID, avatar := range m.avatars {
+		user := m.users[userID]
+		if avatar.Key == key && user.IsActive && user.AvatarURL == avatar.URL {
+			return bytes.Clone(avatar.Data), nil
+		}
+	}
+	return nil, ErrUserNotFound
+}
+
 func (m *MemoryRepository) Delete(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -240,6 +283,7 @@ func (m *MemoryRepository) Delete(ctx context.Context, id string) error {
 		return ErrUserNotFound
 	}
 	delete(m.users, id)
+	delete(m.avatars, id)
 	delete(m.byEmail, u.Email)
 	m.reusableAt[id] = time.Now().Add(2 * time.Hour)
 	return nil

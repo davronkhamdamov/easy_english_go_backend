@@ -1,19 +1,12 @@
-FROM golang:alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 WORKDIR /app
 
-# Install git for fetching dependencies (no go.sum present)
-RUN apk add --no-cache git
-
-# Copy go.mod and download dependencies
-COPY go.mod ./
+COPY go.mod go.sum ./
 RUN go mod download
 
 # Copy source code
 COPY . .
-
-# Ensure all module dependencies are tidied
-RUN go mod tidy
 
 # Build static binary
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /api ./cmd/api

@@ -12,9 +12,39 @@ import (
 	"easy/pkg/database"
 )
 
-// initRepositories initializes the user and notification stores from the same PostgreSQL connection.
-// Each store can fall back to memory independently if its schema setup fails.
+// initRepositories initializes the user and notification stores. When
+// NEO4J_URI is set (the VPS Aura deployment), both stores use Neo4j. Otherwise
+// the existing PostgreSQL path is used, with the same independent memory
+// fallbacks for development.
 func (r *Router) initRepositories() (user.UserRepository, notification.Repository) {
+	neoCfg := database.DefaultNeo4jConfig()
+	if neoCfg.Enabled() {
+		ctx, cancel := context.WithTimeout(context.Background(), neoCfg.HealthCheckTimeout)
+		defer cancel()
+
+		neoDB, err := database.NewNeo4jDB(ctx, neoCfg)
+		if err == nil {
+			neoUserRepo := user.NewNeo4jRepository(neoDB)
+			neoNotifRepo := notification.NewNeo4jRepository(neoDB)
+			userErr := neoUserRepo.InitSchema(ctx, r.Config.Env == "development")
+			notifErr := neoNotifRepo.InitSchema(ctx)
+			if userErr == nil && notifErr == nil {
+				slog.Info("Neo4j Aura connected and user/notification schema initialized successfully")
+				return neoUserRepo, neoNotifRepo
+			}
+			slog.Error("Neo4j schema initialization failed",
+				slog.Any("user_error", userErr),
+				slog.Any("notification_error", notifErr),
+			)
+		} else {
+			slog.Error("Neo4j Aura connection failed", slog.String("error", err.Error()))
+		}
+		if r.Config.Env == "production" {
+			return nil, nil
+		}
+		slog.Warn("Neo4j is unavailable in development; falling back to PostgreSQL or memory stores")
+	}
+
 	// PostgreSQL production database initialization with explicit environment controls
 	pgCfg := database.DefaultPostgresConfig()
 	if host := os.Getenv("POSTGRES_HOST"); host != "" {

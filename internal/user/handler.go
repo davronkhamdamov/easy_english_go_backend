@@ -45,6 +45,8 @@ func (h *UserHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/user/profile", h.AuthMiddleware(h.GetProfileHandler))
 	mux.HandleFunc("POST /api/v1/user/profile", h.AuthMiddleware(h.CreateProfileHandler))
 	mux.HandleFunc("PUT /api/v1/user/profile", h.AuthMiddleware(h.UpdateProfileHandler))
+	mux.HandleFunc("PATCH /api/v1/user/profile", h.AuthMiddleware(h.EditProfileHandler))
+	mux.HandleFunc("GET /api/v1/user/avatars/{key}", h.GetProfileAvatarHandler)
 	mux.HandleFunc("PUT /api/v1/users/me", h.AuthMiddleware(h.UpdateProfileHandler))
 	mux.HandleFunc("DELETE /api/v1/user/account", h.AuthMiddleware(h.DeleteAccountHandler))
 }

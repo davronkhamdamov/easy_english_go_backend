@@ -14,8 +14,8 @@ type redisQueueClient struct {
 	client *redis.Client
 }
 
-func NewRedisQueueClient(addr, password string) RedisClient {
-	return &redisQueueClient{client: redis.NewClient(&redis.Options{Addr: addr, Password: password})}
+func NewRedisQueueClient(opts *redis.Options) RedisClient {
+	return &redisQueueClient{client: redis.NewClient(opts)}
 }
 
 func (r *redisQueueClient) RPush(ctx context.Context, key string, values ...[]byte) error {

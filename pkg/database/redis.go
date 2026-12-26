@@ -2,7 +2,9 @@ package database
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -10,9 +12,12 @@ import (
 
 // RedisConfig holds configuration parameters for the Redis client pool.
 type RedisConfig struct {
+	URL                string        `json:"-"`
 	Addr               string        `json:"addr"`
+	Username           string        `json:"username"`
 	Password           string        `json:"-"`
 	DB                 int           `json:"db"`
+	TLS                bool          `json:"tls"`
 	PoolSize           int           `json:"pool_size"`
 	MinIdleConns       int           `json:"min_idle_conns"`
 	MaxRetries         int           `json:"max_retries"`
@@ -25,9 +30,12 @@ type RedisConfig struct {
 // DefaultRedisConfig returns sensible default settings, pulling from env if present.
 func DefaultRedisConfig() RedisConfig {
 	return RedisConfig{
+		URL:                getEnvOrDefault("REDIS_URL", ""),
 		Addr:               getEnvOrDefault("REDIS_ADDR", "localhost:6379"),
+		Username:           getEnvOrDefault("REDIS_USERNAME", ""),
 		Password:           getEnvOrDefault("REDIS_PASSWORD", ""),
 		DB:                 getEnvIntOrDefault("REDIS_DB", 0),
+		TLS:                getEnvBoolOrDefault("REDIS_TLS", false),
 		PoolSize:           getEnvIntOrDefault("REDIS_POOL_SIZE", 20),
 		MinIdleConns:       getEnvIntOrDefault("REDIS_MIN_IDLE_CONNS", 5),
 		MaxRetries:         getEnvIntOrDefault("REDIS_MAX_RETRIES", 3),
@@ -38,6 +46,62 @@ func DefaultRedisConfig() RedisConfig {
 	}
 }
 
+// Options builds go-redis client options. REDIS_URL takes precedence over the
+// individual REDIS_* settings, and rediss:// URLs enable TLS automatically.
+// TLS connections verify the server certificate against the system roots.
+func (c RedisConfig) Options() (*redis.Options, error) {
+	var opts *redis.Options
+	if c.URL != "" {
+		parsed, err := redis.ParseURL(c.URL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid REDIS_URL: %w", err)
+		}
+		opts = parsed
+	} else {
+		opts = &redis.Options{
+			Addr:     c.Addr,
+			Username: c.Username,
+			Password: c.Password,
+			DB:       c.DB,
+		}
+		if c.TLS {
+			opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+	}
+
+	if c.PoolSize > 0 {
+		opts.PoolSize = c.PoolSize
+	}
+	if c.MinIdleConns > 0 {
+		opts.MinIdleConns = c.MinIdleConns
+	}
+	if c.MaxRetries > 0 {
+		opts.MaxRetries = c.MaxRetries
+	}
+	if c.DialTimeout > 0 {
+		opts.DialTimeout = c.DialTimeout
+	}
+	if c.ReadTimeout > 0 {
+		opts.ReadTimeout = c.ReadTimeout
+	}
+	if c.WriteTimeout > 0 {
+		opts.WriteTimeout = c.WriteTimeout
+	}
+
+	if opts.TLSConfig != nil {
+		if opts.TLSConfig.MinVersion == 0 {
+			opts.TLSConfig.MinVersion = tls.VersionTLS12
+		}
+		if opts.TLSConfig.ServerName == "" {
+			if host, _, err := net.SplitHostPort(opts.Addr); err == nil {
+				opts.TLSConfig.ServerName = host
+			}
+		}
+	}
+
+	return opts, nil
+}
+
 // RedisClient wraps the go-redis client.
 type RedisClient struct {
 	client *redis.Client
@@ -46,24 +110,18 @@ type RedisClient struct {
 
 // NewRedisClient creates and validates a new Redis connection pool.
 func NewRedisClient(ctx context.Context, cfg RedisConfig) (*RedisClient, error) {
-	client := redis.NewClient(&redis.Options{
-		Addr:         cfg.Addr,
-		Password:     cfg.Password,
-		DB:           cfg.DB,
-		PoolSize:     cfg.PoolSize,
-		MinIdleConns: cfg.MinIdleConns,
-		MaxRetries:   cfg.MaxRetries,
-		DialTimeout:  cfg.DialTimeout,
-		ReadTimeout:  cfg.ReadTimeout,
-		WriteTimeout: cfg.WriteTimeout,
-	})
+	opts, err := cfg.Options()
+	if err != nil {
+		return nil, err
+	}
+	client := redis.NewClient(opts)
 
 	pingCtx, cancel := context.WithTimeout(ctx, cfg.HealthCheckTimeout)
 	defer cancel()
 
 	if err := client.Ping(pingCtx).Err(); err != nil {
 		_ = client.Close()
-		return nil, fmt.Errorf("failed to ping redis server at %s: %w", cfg.Addr, err)
+		return nil, fmt.Errorf("failed to ping redis server at %s: %w", opts.Addr, err)
 	}
 
 	return &RedisClient{

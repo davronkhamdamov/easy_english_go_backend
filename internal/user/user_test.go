@@ -63,6 +63,14 @@ func (m *MockUserRepository) Update(ctx context.Context, u *User) error {
 	return nil
 }
 
+func (m *MockUserRepository) EditProfile(context.Context, string, *string, *ProfileAvatar) (*User, error) {
+	return nil, errors.New("profile edits are not available in this test repository")
+}
+
+func (m *MockUserRepository) GetProfileAvatar(context.Context, string) ([]byte, error) {
+	return nil, ErrUserNotFound
+}
+
 func (m *MockUserRepository) Delete(ctx context.Context, id string) error {
 	u, ok := m.users[id]
 	if !ok {

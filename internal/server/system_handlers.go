@@ -1,13 +1,17 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"math"
-	"net"
 	"net/http"
 	"os"
 	"sync/atomic"
 	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"easy/pkg/database"
 )
 
 // handleHealthCheck returns system health and status.
@@ -44,22 +48,21 @@ func (r *Router) handlePing(w http.ResponseWriter, req *http.Request) {
 }
 
 func checkRedisConnection() string {
-	redisHost := os.Getenv("REDIS_HOST")
-	if redisHost == "" {
-		redisHost = "easy_redis"
+	if os.Getenv("REDIS_URL") == "" && os.Getenv("REDIS_ADDR") == "" {
+		return "disconnected"
 	}
-	redisPort := os.Getenv("REDIS_PORT")
-	if redisPort == "" {
-		redisPort = "6379"
-	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(redisHost, redisPort), 500*time.Millisecond)
-	if err != nil {
-		conn, err = net.DialTimeout("tcp", "127.0.0.1:6380", 500*time.Millisecond)
-	}
+	opts, err := database.DefaultRedisConfig().Options()
 	if err != nil {
 		return "disconnected"
 	}
-	conn.Close()
+	client := redis.NewClient(opts)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := client.Ping(ctx).Err(); err != nil {
+		return "disconnected"
+	}
 	return "connected"
 }
 

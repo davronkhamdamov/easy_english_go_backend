@@ -82,6 +82,8 @@ type UserRepository interface {
 	GetByEmail(ctx context.Context, email string) (*User, error)
 	List(ctx context.Context, search, role, status string) ([]*User, error)
 	Update(ctx context.Context, user *User) error
+	EditProfile(ctx context.Context, userID string, fullName *string, avatar *ProfileAvatar) (*User, error)
+	GetProfileAvatar(ctx context.Context, key string) ([]byte, error)
 	Delete(ctx context.Context, id string) error
 
 	// Session management
@@ -102,6 +104,8 @@ type UserService interface {
 	GetProfile(ctx context.Context, userID string) (*UserResponse, error)
 	CreateProfile(ctx context.Context, userID string, req CreateProfileRequest) (*UserResponse, error)
 	UpdateProfile(ctx context.Context, userID string, req UpdateProfileRequest) (*UserResponse, error)
+	EditProfile(ctx context.Context, userID string, req EditProfileRequest, origin string) (*UserResponse, error)
+	GetProfileAvatar(ctx context.Context, key string) ([]byte, error)
 	ListUsers(ctx context.Context, search, role, status string) ([]*UserResponse, error)
 	AdminCreateUser(ctx context.Context, req AdminCreateUserRequest) (*UserResponse, error)
 	AdminUpdateUser(ctx context.Context, id string, req AdminUpdateUserRequest) (*UserResponse, error)

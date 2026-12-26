@@ -1,0 +1,75 @@
+name: Go gateway CI/CD
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: go test ./...
+
+      - name: Test NixOS deployment script
+        run: bash deploy/nixos_test.sh
+
+      - name: Build gateway
+        run: CGO_ENABLED=0 go build ./...
+
+  deploy:
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.NIXOS_DEPLOY_ENABLED == 'true'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment: production
+    concurrency:
+      group: nixos-production
+      cancel-in-progress: false
+
+    steps:
+      - name: Check deployment settings
+        env:
+          NIXOS_HOST: ${{ vars.NIXOS_HOST }}
+          NIXOS_USER: ${{ vars.NIXOS_USER }}
+          NIXOS_HOST_FINGERPRINT: ${{ vars.NIXOS_HOST_FINGERPRINT }}
+        run: |
+          : "${NIXOS_HOST:?Set the NIXOS_HOST variable}"
+          : "${NIXOS_USER:?Set the NIXOS_USER variable}"
+          : "${NIXOS_HOST_FINGERPRINT:?Set the NIXOS_HOST_FINGERPRINT variable}"
+
+      - name: Deploy Go gateway to NixOS
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_ROOT: ${{ vars.NIXOS_DEPLOY_ROOT || '/srv/easy-english' }}
+          SYSTEMD_SCOPE: ${{ vars.NIXOS_SYSTEMD_SCOPE || 'system' }}
+        with:
+          host: ${{ vars.NIXOS_HOST }}
+          port: ${{ vars.NIXOS_PORT || '22' }}
+          username: ${{ vars.NIXOS_USER }}
+          fingerprint: ${{ vars.NIXOS_HOST_FINGERPRINT }}
+          key: ${{ secrets.NIXOS_SSH_KEY }}
+          command_timeout: 45m
+          envs: DEPLOY_SHA,DEPLOY_ROOT,SYSTEMD_SCOPE
+          script: |
+            set -eu
+            exec bash "$DEPLOY_ROOT/deploy/nixos.sh" go_backend "$DEPLOY_SHA" "$DEPLOY_ROOT" "$SYSTEMD_SCOPE"

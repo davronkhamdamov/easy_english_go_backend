@@ -1,0 +1,11 @@
+.git
+.idea
+.DS_Store
+.env*
+*.p8
+*.pem
+firebase-service-account.json
+/api
+/bin
+/build
+/deploy

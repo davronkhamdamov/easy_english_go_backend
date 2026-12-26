@@ -15,6 +15,7 @@ import (
 
 	_ "easy/docs"
 	"easy/internal/server"
+	"easy/pkg/database"
 )
 
 // @title           Easy English API Gateway
@@ -53,8 +54,12 @@ func main() {
 			logger.Error("Set a unique production JWT_SECRET of at least 32 characters")
 			os.Exit(1)
 		}
-		if os.Getenv("GATEWAY_SECRET") == "" || os.Getenv("REDIS_ADDR") == "" {
-			logger.Error("GATEWAY_SECRET and REDIS_ADDR are required in production")
+		if os.Getenv("GATEWAY_SECRET") == "" || (os.Getenv("REDIS_ADDR") == "" && os.Getenv("REDIS_URL") == "") {
+			logger.Error("GATEWAY_SECRET and REDIS_URL (or REDIS_ADDR) are required in production")
+			os.Exit(1)
+		}
+		if _, err := database.DefaultRedisConfig().Options(); err != nil {
+			logger.Error("Invalid Redis configuration", slog.String("error", err.Error()))
 			os.Exit(1)
 		}
 	}
@@ -132,7 +137,7 @@ func loadEnvFile(filename string) {
 		val := strings.TrimSpace(parts[1])
 		val = strings.Trim(val, `"'`)
 
-		if os.Getenv(key) == "" {
+		if _, exists := os.LookupEnv(key); !exists {
 			_ = os.Setenv(key, val)
 		}
 	}

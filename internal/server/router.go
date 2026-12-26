@@ -12,6 +12,7 @@ import (
 	"easy/internal/audit"
 	"easy/internal/notification"
 	"easy/internal/user"
+	"easy/pkg/database"
 )
 
 // ContextKey is a custom type for context keys to prevent key collisions.
@@ -95,8 +96,14 @@ func (r *Router) SetupRoutes() http.Handler {
 
 	// 1. Notification Infrastructure Service & Handlers
 	var redisClient notification.RedisClient = notification.NewMemoryRedisClient()
-	if addr := os.Getenv("REDIS_ADDR"); addr != "" {
-		redisClient = notification.NewRedisQueueClient(addr, os.Getenv("REDIS_PASSWORD"))
+	if os.Getenv("REDIS_URL") != "" || os.Getenv("REDIS_ADDR") != "" {
+		opts, err := database.DefaultRedisConfig().Options()
+		if err != nil {
+			r.Logger.Error("Invalid Redis configuration; notification queue will run in memory", slog.String("error", err.Error()))
+		} else {
+			redisClient = notification.NewRedisQueueClient(opts)
+			r.Logger.Info("Redis notification queue enabled", slog.String("addr", opts.Addr), slog.Bool("tls", opts.TLSConfig != nil))
+		}
 	}
 	queueCfg := notification.DefaultQueueConfig()
 	queueWorker := notification.NewQueueWorker(redisClient, queueCfg)

@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS firebase_subject VARCHAR(128) NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_key UUID;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_image BYTEA;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_avatar_key ON users(avatar_key) WHERE avatar_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS deleted_user_ids (
     user_id VARCHAR(64) PRIMARY KEY,
@@ -278,7 +281,9 @@ func (r *PostgresRepository) Update(ctx context.Context, u *User) error {
 	u.UpdatedAt = time.Now().UTC()
 	query := `
 		UPDATE users
-		SET full_name = $1, bio = $2, avatar_url = $3, role = $4, status = $5, is_active = $6, updated_at = $7, last_login_at = $8, firebase_subject = COALESCE(NULLIF($10, ''), firebase_subject)
+		SET full_name = $1, bio = $2, avatar_url = $3, role = $4, status = $5, is_active = $6, updated_at = $7, last_login_at = $8, firebase_subject = COALESCE(NULLIF($10, ''), firebase_subject),
+		    avatar_key = CASE WHEN avatar_url = $3 THEN avatar_key END,
+		    avatar_image = CASE WHEN avatar_url = $3 THEN avatar_image END
 		WHERE id = $9
 	`
 	res, err := r.db.ExecContext(ctx, query,
@@ -304,6 +309,46 @@ func (r *PostgresRepository) Update(ctx context.Context, u *User) error {
 		return ErrUserNotFound
 	}
 	return nil
+}
+
+func (r *PostgresRepository) EditProfile(ctx context.Context, userID string, fullName *string, avatar *ProfileAvatar) (*User, error) {
+	var avatarURL, avatarKey *string
+	var avatarData []byte
+	if avatar != nil {
+		avatarURL, avatarKey, avatarData = &avatar.URL, &avatar.Key, avatar.Data
+	}
+
+	const query = `
+		UPDATE users
+		SET full_name = COALESCE($2, full_name),
+		    avatar_url = COALESCE($3, avatar_url),
+		    avatar_key = COALESCE($4, avatar_key),
+		    avatar_image = COALESCE($5, avatar_image),
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND is_active
+		RETURNING id, email, full_name, bio, avatar_url, role, status, is_active,
+		          created_at, updated_at, last_login_at
+	`
+	u := &User{}
+	err := r.db.QueryRowContext(ctx, query, userID, fullName, avatarURL, avatarKey, avatarData).Scan(
+		&u.ID, &u.Email, &u.FullName, &u.Bio, &u.AvatarURL, &u.Role, &u.Status, &u.IsActive,
+		&u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	return u, err
+}
+
+func (r *PostgresRepository) GetProfileAvatar(ctx context.Context, key string) ([]byte, error) {
+	var data []byte
+	err := r.db.QueryRowContext(ctx, `
+		SELECT avatar_image FROM users WHERE avatar_key = $1 AND is_active
+	`, key).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	return data, err
 }
 
 // Delete removes a user record by ID.

@@ -1,0 +1,186 @@
+name: easy-english-vps
+
+x-django-env: &django-env
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: ${POSTGRES_DB:-easy_db}
+  DB_USER: ${POSTGRES_USER:-postgres}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.vps}
+  REDIS_URL: redis://redis:6379/0
+  AI_ENGINE_URL: http://ai_engine:8000
+  AI_ENGINE_SECRET: ${AI_ENGINE_SECRET:?Set AI_ENGINE_SECRET in .env.vps}
+  GATEWAY_SECRET: ${GATEWAY_SECRET:?Set GATEWAY_SECRET in .env.vps}
+  SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env.vps}
+  DEBUG: "False"
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,django-backend,api.easy-english.uz,easy-english.uz}
+  DJANGO_HTTPS_PROXY: "True"
+  CORS_ALLOW_ALL: "False"
+  PYTHONUNBUFFERED: "1"
+
+x-django-service: &django-service
+  image: ${COMPOSE_PROJECT_NAME:-easy-english-vps}-django
+  restart: unless-stopped
+  env_file:
+    - path: ./django.env
+      required: false
+  environment: *django-env
+  volumes:
+    - ./secrets:/run/easy-english:ro
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-easy_db}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.vps}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  ai_engine:
+    build: ./services/ai_engine
+    restart: unless-stopped
+    command: uvicorn app:app --host 0.0.0.0 --port 8000
+    env_file:
+      - path: ./ai.env
+        required: false
+    environment:
+      AI_ENGINE_SECRET: ${AI_ENGINE_SECRET:?Set AI_ENGINE_SECRET in .env.vps}
+    ports:
+      - "127.0.0.1:18000:8000"
+    volumes:
+      - ai_model_cache:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  django_backend:
+    <<: *django-service
+    build: ./backend
+    ports:
+      - "127.0.0.1:18001:8001"
+    networks:
+      default:
+        aliases: [django-backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/swagger/', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  celery_worker:
+    <<: *django-service
+    command: celery -A config worker -l info -Q easy_english_default,easy_english_ai,easy_english_analytics,easy_english_srs --concurrency=2
+    depends_on:
+      django_backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery_beat:
+    <<: *django-service
+    command: celery -A config beat -l info --schedule /var/lib/celery/celerybeat-schedule
+    volumes:
+      - ./secrets:/run/easy-english:ro
+      - celery_schedule:/var/lib/celery
+    depends_on:
+      django_backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mcp_server:
+    <<: *django-service
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        export EASY_ENGLISH_OAUTH_ISSUER="$${EASY_ENGLISH_OAUTH_ISSUER:-https://api.easy-english.uz/}"
+        export EASY_ENGLISH_OAUTH_JWKS_URL="$${EASY_ENGLISH_OAUTH_JWKS_URL:-https://api.easy-english.uz/api/v1/chatgpt-practice/oauth/jwks/}"
+        exec python -m django_app.features.chatgpt_practice.mcp.server
+    environment:
+      <<: *django-env
+      EASY_ENGLISH_MCP_HOST: 0.0.0.0
+      EASY_ENGLISH_MCP_PORT: "8002"
+      EASY_ENGLISH_OAUTH_JWKS_FETCH_URL: http://django-backend:8001/api/v1/chatgpt-practice/oauth/jwks/
+    volumes: []
+    ports:
+      - "127.0.0.1:18003:8002"
+    depends_on:
+      django_backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/.well-known/oauth-protected-resource/mcp', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  go_backend:
+    build: ./go_backend
+    restart: unless-stopped
+    env_file:
+      - path: ./gateway.env
+        required: false
+    environment:
+      ENV: production
+      PORT: "8080"
+      BIND_HOST: 0.0.0.0
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-easy_db}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.vps}
+      POSTGRES_SSLMODE: disable
+      REDIS_ADDR: redis:6379
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      DJANGO_BACKEND_URL: http://django-backend:8001
+      AI_ENGINE_URL: http://ai_engine:8000
+      AI_ENGINE_SECRET: ${AI_ENGINE_SECRET:?Set AI_ENGINE_SECRET in .env.vps}
+      GATEWAY_SECRET: ${GATEWAY_SECRET:?Set GATEWAY_SECRET in .env.vps}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.vps}
+    volumes:
+      - ./secrets:/run/easy-english:ro
+    ports:
+      - "127.0.0.1:18080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/v1/ping"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+volumes:
+  postgres_data:
+  redis_data:
+  celery_schedule:
+  ai_model_cache:

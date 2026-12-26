@@ -143,3 +143,12 @@ func getEnvDurationOrDefault(key string, fallback time.Duration) time.Duration {
 	}
 	return fallback
 }
+
+func getEnvBoolOrDefault(key string, fallback bool) bool {
+	if val := os.Getenv(key); val != "" {
+		if b, err := strconv.ParseBool(val); err == nil {
+			return b
+		}
+	}
+	return fallback
+}
